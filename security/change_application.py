@@ -162,6 +162,11 @@ def apply_approved_change(
         applied_content=new_content
     )
 
+    # Persist backup before activating the change
+    from security.snapshot_manager import save_snapshot
+
+    save_snapshot(snapshot)
+
     # Activate validated configuration
     atomic_write(path, new_content)
 
