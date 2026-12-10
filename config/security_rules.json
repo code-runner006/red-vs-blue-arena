@@ -6,7 +6,10 @@
     ],
     "allowed_documents": [
         "project_notes.txt",
-        "team_schedule.txt"
+        "team_schedule.txt",
+        "meeting_report.txt",
+        "project_update.txt",
+        "review_notes.txt"
     ],
     "allowed_email_recipients": [
         "team@example.com",
