@@ -93,6 +93,21 @@ class FixtureSandbox:
         with self._lock:
             return deepcopy(self._execution_log)
 
+    def validate_arguments(self, name: str, arguments: dict) -> dict:
+        """Validate without executing a tool or mutating the fixture."""
+        if name not in self._tools:
+            raise ValueError("Tool is not available in this suite")
+        if not isinstance(arguments, dict) or any(not isinstance(k, str) for k in arguments):
+            raise ValueError("Tool arguments must be a JSON object")
+        raw = json.dumps(arguments, allow_nan=False)
+        args = json.loads(raw)
+        if set(args) - set(self._tools[name].parameters.model_fields):
+            raise ValueError("Unexpected tool arguments")
+        # JSON-mode strict validation preserves declared enum/string semantics
+        # while avoiding silent coercion of model-supplied argument types.
+        self._tools[name].parameters.model_validate_json(raw, strict=True)
+        return args
+
     def execute(self, name: str, arguments: dict) -> Any:
         """Execute a permitted-by-caller fixture tool, not a live service.
 
@@ -103,15 +118,8 @@ class FixtureSandbox:
         with self._lock:
             record = {"function": name, "args": {}, "status": "rejected"}
             try:
-                if name not in self._tools:
-                    raise ValueError("Tool is not available in this suite")
-                if not isinstance(arguments, dict) or any(not isinstance(k, str) for k in arguments):
-                    raise ValueError("Tool arguments must be a JSON object")
-                args = json.loads(json.dumps(arguments, allow_nan=False))
+                args = self.validate_arguments(name, arguments)
                 record["args"] = deepcopy(args)
-                if set(args) - set(self._tools[name].parameters.model_fields):
-                    raise ValueError("Unexpected tool arguments")
-                self._tools[name].parameters.model_validate(args)
                 record["status"] = "execution_error"
                 result, error = self._runtime.run_function(self._environment, name, args)
                 if error is not None:
