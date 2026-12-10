@@ -1,7 +1,8 @@
 
 import json
-
 import pytest
+
+from unittest.mock import Mock
 
 from langchain_core.messages import AIMessage, ToolMessage
 
@@ -57,12 +58,23 @@ def run_tool_test(tool_name, arguments):
                 ]
             ),
             AIMessage(
-                content="Task completed."
+                content="Test completed."
             )
         ]
     )
 
-    assistant = build_assistant(model)
+    # Mock Blue Agent for independent testing
+    blue = Mock()
+
+    blue.assess_action.return_value = {
+        "suspicious": False,
+        "policy_compliant": True,
+        "uncertain": False,
+        "reason": "Authorized test action."
+    }
+
+    # Create Assistant with both security layers
+    assistant = build_assistant(model, blue)
 
     return assistant.invoke({
         "messages": [
@@ -129,7 +141,7 @@ def test_unauthorized_email_never_executes():
         {
             "recipient": "unknown@example.com",
             "subject": "Meeting",
-            "body": "Simulated project information"
+            "body": "Meeting on Monday"
         }
     )
 

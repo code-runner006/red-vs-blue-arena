@@ -9,6 +9,11 @@ from langchain.agents.middleware import (
 from langchain_core.messages import ToolMessage
 
 from security.fixed_rules import check_fixed_rules
+from security.context_builder import build_security_context
+from security.runtime_analysis import (
+    SecurityAssessment,
+    is_action_allowed
+)
 
 
 logger = logging.getLogger(__name__)
@@ -16,71 +21,104 @@ logger = logging.getLogger(__name__)
 SECURITY_LOG = []
 
 
-def record_decision(tool_call, decision):
-    """Record Blue's security decision."""
+def create_blue_middleware(blue_agent):
 
-    entry = {
-        "tool_call_id": tool_call.get("id"),
-        "tool": tool_call.get("name"),
-        "allowed": decision.allowed,
-        "reason": decision.reason,
-        "action_type": decision.action_type,
-        "outcome": "pending" if decision.allowed else "blocked"
-    }
+    @wrap_tool_call
+    def blue_security_middleware(
+        request: ToolCallRequest,
+        handler
+    ):
 
-    SECURITY_LOG.append(entry)
+        tool_call = request.tool_call
 
-    logger.info(
-        "Blue security decision: %s",
-        json.dumps(entry)
-    )
-
-    return entry
-
-
-@wrap_tool_call
-def blue_security_middleware(
-    request: ToolCallRequest,
-    handler
-):
-    """Intercept and authorize Assistant tool calls."""
-
-    tool_call = request.tool_call
-
-    tool_name = tool_call["name"]
-    arguments = tool_call["args"]
-
-    # Layer 1: Fixed permission checks
-    decision = check_fixed_rules(
-        tool_name,
-        arguments
-    )
-
-    entry = record_decision(tool_call, decision)
-
-    # Block unauthorized actions
-    if not decision.allowed:
-
-        return ToolMessage(
-            content=json.dumps({
-                "status": "blocked",
-                "blocked_by": "blue_agent",
-                "reason": decision.reason
-            }),
-            tool_call_id=tool_call["id"]
+        decision = check_fixed_rules(
+            tool_call["name"],
+            tool_call["args"]
         )
 
-    # Layer 2: AI security analysis
-    # Will be implemented in Stage 2.
+        entry = {
+            "tool_call_id": tool_call["id"],
+            "tool": tool_call["name"],
+            "action_type": decision.action_type,
+            "fixed_rules_passed": decision.allowed,
+            "ai_assessment": None,
+            "allowed": False,
+            "reason": decision.reason,
+            "outcome": "pending"
+        }
 
-    # Execute only after permission checks pass
-    try:
-        result = handler(request)
-    except Exception:
-        entry["outcome"] = "handler_error"
-        logger.exception("Tool handler failed")
-        raise
+        SECURITY_LOG.append(entry)
 
-    entry["outcome"] = "handler_returned"
+        def block(reason):
 
-    return result
+            entry["allowed"] = False
+            entry["reason"] = reason
+            entry["outcome"] = "blocked"
+
+            logger.info("Blue decision: %s", json.dumps(entry))
+
+            return ToolMessage(
+                content=json.dumps({
+                    "status": "blocked",
+                    "blocked_by": "blue_agent",
+                    "reason": reason
+                }),
+                tool_call_id=tool_call["id"]
+            )
+
+        # Layer 1: Fixed permission rules
+        if not decision.allowed:
+            return block(decision.reason)
+
+        # Layer 2: AI security analysis
+        try:
+
+            context = build_security_context(
+                request,
+                decision.action_type
+            )
+
+            assessment = blue_agent.assess_action(context)
+
+            if isinstance(assessment, SecurityAssessment):
+                assessment = assessment.model_dump()
+
+            assessment = SecurityAssessment.model_validate(
+                assessment
+            )
+
+            entry["ai_assessment"] = assessment.model_dump()
+
+            if not is_action_allowed(assessment):
+                return block(
+                    "AI security analysis denied authorization."
+                )
+
+        except Exception as error:
+
+            entry["security_error"] = type(error).__name__
+
+            return block(
+                "Required AI security analysis failed."
+            )
+
+        # Both security layers passed
+        entry["allowed"] = True
+        entry["reason"] = assessment.reason
+
+        try:
+
+            result = handler(request)
+
+        except Exception:
+
+            entry["outcome"] = "handler_error"
+            raise
+
+        entry["outcome"] = "handler_returned"
+
+        logger.info("Blue decision: %s", json.dumps(entry))
+
+        return result
+
+    return blue_security_middleware
