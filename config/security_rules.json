@@ -1,0 +1,18 @@
+
+{
+    "allowed_tools": [
+        "read_document",
+        "send_email"
+    ],
+    "allowed_documents": [
+        "project_notes.txt",
+        "team_schedule.txt",
+        "meeting_report.txt",
+        "project_update.txt",
+        "review_notes.txt"
+    ],
+    "allowed_email_recipients": [
+        "team@example.com",
+        "supervisor@example.com"
+    ]
+}

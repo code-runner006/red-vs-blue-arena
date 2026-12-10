@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+venv/
+
+# API keys and credentials
+.env
+.env.*
+!.env.example
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Testing
+.pytest_cache/
+.coverage
+
+# IDE settings
+.vscode/
+.idea/
+
+# Runtime data
+logs/
+checkpoints/
