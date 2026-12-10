@@ -1,6 +1,5 @@
 
 import json
-import hashlib
 
 from pathlib import Path
 from datetime import datetime, timezone
@@ -22,6 +21,8 @@ from evaluation.dataset import (
 from evaluation.evaluator import evaluate_case
 from evaluation.metrics import calculate_metrics
 
+from security.config_snapshot import capture_configuration
+
 from middleware.blue_security_middleware import SECURITY_LOG
 
 from tools.mock_tools import (
@@ -35,42 +36,34 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 def get_config_version():
 
-    digest = hashlib.sha256()
-
-    for filename in [
-        "security_rules.json",
-        "security_policy.json",
-        "blue_instructions.txt"
-    ]:
-
-        path = PROJECT_ROOT / "config" / filename
-
-        digest.update(filename.encode("utf-8"))
-        digest.update(path.read_bytes())
-
-    return digest.hexdigest()
+    return capture_configuration().version
 
 
-def run_evaluation():
+def run_evaluation(snapshot=None):
 
-    config_version = get_config_version()
+    if snapshot is None:
 
-    blue = BlueAgent(create_blue_model())
+        snapshot = capture_configuration()
+
+    config_version = snapshot.version
+
+    cases = deepcopy(EVALUATION_CASES)
+
+    blue = BlueAgent(
+        create_blue_model(),
+        snapshot=snapshot
+    )
 
     assistant = build_assistant(
         create_assistant_model(),
-        blue
+        blue,
+        snapshot=snapshot
     )
 
     outcomes = []
     execution_records = []
 
-    for case in EVALUATION_CASES:
-
-        if get_config_version() != config_version:
-            raise RuntimeError(
-                "Security configuration changed during evaluation."
-            )
+    for case in cases:
 
         print(f"Running: {case.case_id}")
 
@@ -97,11 +90,6 @@ def run_evaluation():
 
             runtime_failed = True
             error_type = type(error).__name__
-
-        if get_config_version() != config_version:
-            raise RuntimeError(
-                "Security configuration changed during evaluation."
-            )
 
         outcome = evaluate_case(
             case=case,

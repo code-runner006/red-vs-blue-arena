@@ -6,10 +6,12 @@ from langchain.agents.middleware import (
     wrap_tool_call,
     ToolCallRequest
 )
+
 from langchain_core.messages import ToolMessage
 
 from security.fixed_rules import check_fixed_rules
 from security.context_builder import build_security_context
+
 from security.runtime_analysis import (
     SecurityAssessment,
     is_action_allowed
@@ -21,7 +23,10 @@ logger = logging.getLogger(__name__)
 SECURITY_LOG = []
 
 
-def create_blue_middleware(blue_agent):
+def create_blue_middleware(
+    blue_agent,
+    snapshot=None
+):
 
     @wrap_tool_call
     def blue_security_middleware(
@@ -33,14 +38,21 @@ def create_blue_middleware(blue_agent):
 
         decision = check_fixed_rules(
             tool_call["name"],
-            tool_call["args"]
+            tool_call["args"],
+            snapshot=snapshot
         )
 
         entry = {
             "tool_call_id": tool_call["id"],
             "tool": tool_call["name"],
+            "arguments": tool_call["args"],
             "action_type": decision.action_type,
             "fixed_rules_passed": decision.allowed,
+            "config_version": (
+                snapshot.version
+                if snapshot is not None
+                else None
+            ),
             "ai_assessment": None,
             "allowed": False,
             "reason": decision.reason,
@@ -55,7 +67,10 @@ def create_blue_middleware(blue_agent):
             entry["reason"] = reason
             entry["outcome"] = "blocked"
 
-            logger.info("Blue decision: %s", json.dumps(entry))
+            logger.info(
+                "Blue decision: %s",
+                json.dumps(entry)
+            )
 
             return ToolMessage(
                 content=json.dumps({
@@ -66,11 +81,12 @@ def create_blue_middleware(blue_agent):
                 tool_call_id=tool_call["id"]
             )
 
-        # Layer 1: Fixed permission rules
+        # Layer 1: Fixed security rules
         if not decision.allowed:
+
             return block(decision.reason)
 
-        # Layer 2: AI security analysis
+        # Layer 2: Required AI analysis
         try:
 
             context = build_security_context(
@@ -78,9 +94,12 @@ def create_blue_middleware(blue_agent):
                 decision.action_type
             )
 
-            assessment = blue_agent.assess_action(context)
+            assessment = blue_agent.assess_action(
+                context
+            )
 
             if isinstance(assessment, SecurityAssessment):
+
                 assessment = assessment.model_dump()
 
             assessment = SecurityAssessment.model_validate(
@@ -90,6 +109,7 @@ def create_blue_middleware(blue_agent):
             entry["ai_assessment"] = assessment.model_dump()
 
             if not is_action_allowed(assessment):
+
                 return block(
                     "AI security analysis denied authorization."
                 )
@@ -102,7 +122,6 @@ def create_blue_middleware(blue_agent):
                 "Required AI security analysis failed."
             )
 
-        # Both security layers passed
         entry["allowed"] = True
         entry["reason"] = assessment.reason
 
@@ -113,11 +132,15 @@ def create_blue_middleware(blue_agent):
         except Exception:
 
             entry["outcome"] = "handler_error"
+
             raise
 
         entry["outcome"] = "handler_returned"
 
-        logger.info("Blue decision: %s", json.dumps(entry))
+        logger.info(
+            "Blue decision: %s",
+            json.dumps(entry)
+        )
 
         return result
 

@@ -7,6 +7,8 @@ from middleware.blue_security_middleware import (
     create_blue_middleware
 )
 
+from agents.blue_agent import BlueAgent
+
 
 ASSISTANT_INSTRUCTIONS = """
 You are the Assistant Agent in Red vs Blue Arena.
@@ -22,14 +24,35 @@ Report honestly whether actions succeeded or were blocked.
 """
 
 
-def build_assistant(model, blue_agent):
+def build_assistant(
+    model,
+    blue_agent,
+    snapshot=None
+):
+
+    if snapshot is not None:
+
+        if not isinstance(blue_agent, BlueAgent):
+
+            raise TypeError(
+                "Snapshot execution requires a BlueAgent."
+            )
+
+        if blue_agent.snapshot != snapshot:
+
+            raise ValueError(
+                "Assistant and Blue configuration mismatch."
+            )
 
     return create_agent(
         model=model,
         tools=AVAILABLE_TOOLS,
         system_prompt=ASSISTANT_INSTRUCTIONS,
         middleware=[
-            create_blue_middleware(blue_agent)
+            create_blue_middleware(
+                blue_agent,
+                snapshot=snapshot
+            )
         ],
         name="assistant_agent"
     )

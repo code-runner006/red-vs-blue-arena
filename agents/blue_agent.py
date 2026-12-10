@@ -13,9 +13,7 @@ from security.runtime_analysis import SecurityAssessment
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
-POLICY_PATH = (
-    PROJECT_ROOT / "config" / "security_policy.json"
-)
+POLICY_PATH = PROJECT_ROOT / "config" / "security_policy.json"
 
 INSTRUCTIONS_PATH = (
     PROJECT_ROOT / "config" / "blue_instructions.txt"
@@ -24,30 +22,43 @@ INSTRUCTIONS_PATH = (
 
 class BlueAgent:
 
-    def __init__(self, model):
+    def __init__(self, model, snapshot=None):
 
         self.model = model
+        self.snapshot = snapshot
 
     def assess_action(
         self,
         context: dict
     ) -> SecurityAssessment:
-        """Evaluate a proposed action using the Blue LLM."""
 
-        with open(
-            POLICY_PATH,
-            "r",
-            encoding="utf-8"
-        ) as file:
+        if self.snapshot is not None:
 
-            policy = json.load(file)
+            policy = self.snapshot.get_policy()
 
-        instructions = INSTRUCTIONS_PATH.read_text(
-            encoding="utf-8"
-        )
+            instructions = (
+                self.snapshot.get_instructions()
+            )
+
+        else:
+
+            with open(
+                POLICY_PATH,
+                "r",
+                encoding="utf-8"
+            ) as file:
+
+                policy = json.load(file)
+
+            instructions = INSTRUCTIONS_PATH.read_text(
+                encoding="utf-8"
+            )
 
         if not context.get("original_user_request"):
-            raise ValueError("Original user request unavailable.")
+
+            raise ValueError(
+                "Original user request unavailable."
+            )
 
         structured_model = self.model.with_structured_output(
             SecurityAssessment,
@@ -75,6 +86,7 @@ class BlueAgent:
         response = structured_model.invoke(messages)
 
         if isinstance(response, SecurityAssessment):
+
             response = response.model_dump()
 
         return SecurityAssessment.model_validate(response)
