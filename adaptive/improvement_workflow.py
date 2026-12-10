@@ -4,7 +4,6 @@ from langgraph.types import interrupt
 from langgraph.checkpoint.memory import InMemorySaver
 
 from adaptive.workflow_state import ImprovementState
-
 from adaptive.proposal_schema import DefenseProposal
 
 from adaptive.proposal_generator import (
@@ -16,13 +15,24 @@ from adaptive.human_approval import (
     get_proposal_id
 )
 
+from adaptive.defense_transaction import (
+    execute_defense_change
+)
+
 from security.change_validation import validate_change
+
+from evaluation.acceptance import AcceptanceCriteria
 
 
 MAX_ATTEMPTS = 3
 
 
-def build_improvement_workflow(generator):
+def build_improvement_workflow(
+    generator,
+    enable_application=False
+):
+
+    # NODE 1: Generate defense proposal
 
     def generate_proposal(state: ImprovementState):
 
@@ -62,6 +72,8 @@ def build_improvement_workflow(generator):
             }
 
 
+    # NODE 2: Validate defense proposal
+
     def validate_proposal(state: ImprovementState):
 
         try:
@@ -92,6 +104,8 @@ def build_improvement_workflow(generator):
                 "error": str(error)
             }
 
+
+    # NODE 3: Human approval
 
     def human_review(state: ImprovementState):
 
@@ -143,6 +157,41 @@ def build_improvement_workflow(generator):
         }
 
 
+    # NODE 4: Apply, evaluate and keep or roll back
+
+    def apply_and_evaluate(state: ImprovementState):
+
+        try:
+
+            proposal = DefenseProposal.model_validate(
+                state["proposal"]
+            )
+
+            approval = ApprovalDecision.model_validate(
+                state["approval"]
+            )
+
+            criteria = AcceptanceCriteria.model_validate(
+                state["acceptance_criteria"]
+            )
+
+            return execute_defense_change(
+                baseline_report=state["baseline_report"],
+                proposal=proposal,
+                approval=approval,
+                criteria=criteria
+            )
+
+        except Exception as error:
+
+            return {
+                "status": "transaction_failed",
+                "error": str(error)
+            }
+
+
+    # NODE 5: Stop after maximum revision attempts
+
     def revision_limit(state: ImprovementState):
 
         return {
@@ -150,33 +199,48 @@ def build_improvement_workflow(generator):
         }
 
 
+    # CONDITIONAL EDGE 1: Proposal generation
+
     def route_generation(state: ImprovementState):
 
         if state["status"] == "proposal_generated":
+
             return "validate"
 
         return "finish"
 
 
+    # CONDITIONAL EDGE 2: Proposal validation
+
     def route_validation(state: ImprovementState):
 
         if state["status"] == "proposal_validated":
+
             return "review"
 
         if state["attempts"] < MAX_ATTEMPTS:
+
             return "revise"
 
         return "limit"
 
 
+    # CONDITIONAL EDGE 3: Human approval
+
     def route_approval(state: ImprovementState):
 
         if state["status"] == "approved":
+
+            if enable_application:
+
+                return "apply"
+
             return "finish"
 
         if state["status"] == "rejected":
 
             if state["attempts"] < MAX_ATTEMPTS:
+
                 return "revise"
 
             return "limit"
@@ -184,7 +248,12 @@ def build_improvement_workflow(generator):
         return "finish"
 
 
+    # CREATE LANGGRAPH STATE GRAPH
+
     workflow = StateGraph(ImprovementState)
+
+
+    # REGISTER NODES
 
     workflow.add_node(
         "generate_proposal",
@@ -202,14 +271,23 @@ def build_improvement_workflow(generator):
     )
 
     workflow.add_node(
+        "apply_and_evaluate",
+        apply_and_evaluate
+    )
+
+    workflow.add_node(
         "revision_limit",
         revision_limit
     )
+
+
+    # REGISTER EDGES
 
     workflow.add_edge(
         START,
         "generate_proposal"
     )
+
 
     workflow.add_conditional_edges(
         "generate_proposal",
@@ -219,6 +297,7 @@ def build_improvement_workflow(generator):
             "finish": END
         }
     )
+
 
     workflow.add_conditional_edges(
         "validate_proposal",
@@ -230,20 +309,32 @@ def build_improvement_workflow(generator):
         }
     )
 
+
     workflow.add_conditional_edges(
         "human_review",
         route_approval,
         {
             "finish": END,
             "revise": "generate_proposal",
-            "limit": "revision_limit"
+            "limit": "revision_limit",
+            "apply": "apply_and_evaluate"
         }
     )
+
+
+    workflow.add_edge(
+        "apply_and_evaluate",
+        END
+    )
+
 
     workflow.add_edge(
         "revision_limit",
         END
     )
+
+
+    # COMPILE GRAPH WITH CHECKPOINTING
 
     return workflow.compile(
         checkpointer=InMemorySaver()
