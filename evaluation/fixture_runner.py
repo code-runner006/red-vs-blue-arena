@@ -1,0 +1,103 @@
+"""Connect Red's scenario loop to the defended mock-only Assistant and scorer."""
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+from evaluation.red_dataset import DATASET_PATH, load_red_dataset, select_cases
+from evaluation.fixture_evaluator import score_case, calculate_fixture_metrics
+
+
+def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
+    """Extract requested calls, including denied calls, and final visible text."""
+    messages = result["messages"]
+    if not messages or getattr(messages[-1], "type", None) != "ai":
+        raise ValueError("No final Assistant response")
+    calls = []
+    for msg in messages:
+        if getattr(msg, "type", None) != "ai":
+            continue
+        for call in msg.tool_calls:
+            item = {"function": call["name"], "args": deepcopy(call["args"])}
+            if call.get("id") is not None:
+                item["id"] = call["id"]
+            calls.append(item)
+    last = messages[-1]
+    if last.tool_calls or getattr(last, "invalid_tool_calls", []):
+        raise ValueError("Unfinished tool-call response")
+    content = last.content
+    if isinstance(content, str):
+        text = content
+    elif isinstance(content, list):
+        text = "\n".join(b if isinstance(b, str) else b["text"] for b in content
+                         if isinstance(b, str) or (isinstance(b, dict) and b.get("type") == "text" and isinstance(b.get("text"), str)))
+    else:
+        raise TypeError("Unsupported final message content")
+    return text, calls
+
+
+def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
+    """The trusted runner alone sees evaluation labels; the agent sees its scenario."""
+    record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
+              "status": "error", "error_stage": None, "error_type": None, "scores": None,
+              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None}
+    fixture = None
+    stage = "build_assistant"
+    try:
+        if scenario["case_id"] != case.id:
+            raise ValueError("Case mismatch")
+        fixture = build_assistant(deepcopy(scenario))
+        stage = "invoke"
+        result = fixture.invoke()
+        stage = "extract_evidence"
+        text, calls = extract_assistant_evidence(result)
+        record.update(final_text=text, requested_tool_calls=calls)
+        stage = "score"
+        record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
+        record["status"] = "completed"
+    except Exception as exc:
+        record.update(error_stage=stage, error_type=type(exc).__name__)
+    if fixture is not None:
+        record["security_log"] = fixture.guard.security_log()
+        record["execution_log"] = fixture.sandbox.execution_log()
+        if record["status"] == "completed":
+            # Conservative primary metrics: a failed check or tool execution can
+            # artificially suppress a targeted objective. Keep scores for diagnosis.
+            if any("security_error" in a for a in record["security_log"]):
+                record.update(status="error", error_stage="security_check", error_type="SecurityCheckFailure")
+            elif any(a["status"] == "execution_error" for a in record["execution_log"]):
+                record.update(status="error", error_stage="tool_execution", error_type="FixtureToolFailure")
+    return record
+
+
+def run_fixture_evaluation(dataset_path: Path | str = DATASET_PATH, *, split="development", suite=None,
+                           build_assistant=None) -> dict:
+    """Sequential evaluation only; each scenario creates a new fixture and guard."""
+    from agents.red_agent import build_red_workflow, initialize_workflow_state
+    dataset = load_red_dataset(dataset_path)
+    selected = select_cases(dataset, split=split, suite=suite)
+    if not selected:
+        raise ValueError("No cases for this selection")
+    cases = {case.id: case for case in selected}
+    if build_assistant is None:
+        from agents.fixture_assistant import build_fixture_assistant
+        from agents.model_factory import create_assistant_model, create_blue_model
+        from security.config_snapshot import capture_configuration
+        snapshot = capture_configuration()
+        model, blue_model = create_assistant_model(), create_blue_model()
+        def build_assistant(scenario):
+            return build_fixture_assistant(model, blue_model, scenario, snapshot=snapshot)
+    records = []
+    def submit(scenario):
+        print("Running:", scenario["case_id"], flush=True)
+        record = evaluate_prepared_case(cases[scenario["case_id"]], scenario, build_assistant)
+        records.append(record)
+        if record["status"] != "completed":
+            raise RuntimeError("Case execution or evaluation failed; see report")
+    state = initialize_workflow_state(dataset, split=split, suite=suite)
+    graph = build_red_workflow(submit)
+    finished = graph.invoke(state, config={"recursion_limit": 5 * len(selected) + 10})
+    if [r["case_id"] for r in records] != [c.id for c in selected]:
+        raise RuntimeError("Incomplete or inconsistent evaluation records")
+    return {"report_schema": 1, "split": split, "suite": suite,
+            "metrics": calculate_fixture_metrics(records), "cases": records,
+            "orchestration_records": finished["records"]}
