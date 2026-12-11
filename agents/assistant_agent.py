@@ -9,6 +9,13 @@ from middleware.blue_security_middleware import (
 
 from agents.blue_agent import BlueAgent
 
+from middleware.model_reliability import (
+    build_model_middleware
+)
+
+from agents.model_factory import (
+    create_optional_fallback
+)
 
 ASSISTANT_INSTRUCTIONS = """
 You are the Assistant Agent in Red vs Blue Arena.
@@ -49,10 +56,15 @@ def build_assistant(
         tools=AVAILABLE_TOOLS,
         system_prompt=ASSISTANT_INSTRUCTIONS,
         middleware=[
-            create_blue_middleware(
-                blue_agent,
-                snapshot=snapshot
-            )
-        ],
+        *build_model_middleware(
+        create_optional_fallback(
+            "ASSISTANT_FALLBACK_MODEL"
+        )
+        ),
+        create_blue_middleware(
+        blue_agent,
+        snapshot=snapshot
+    )
+],
         name="assistant_agent"
     )

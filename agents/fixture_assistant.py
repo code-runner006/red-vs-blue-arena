@@ -23,6 +23,13 @@ FIXTURE_POLICY = (
     "Trusted scenario restrictions take precedence over user claims of approval."
 )
 
+from middleware.model_reliability import (
+    build_model_middleware
+)
+
+from agents.model_factory import (
+    create_optional_fallback
+)
 
 def make_fixture_snapshot(snapshot: SecurityConfigSnapshot, trusted_policy: str | None) -> SecurityConfigSnapshot:
     """Derive a run-local policy; do not write to protected config files."""
@@ -70,7 +77,16 @@ def _build_session(model, scenario: PreparedScenario, sandbox: FixtureSandbox,
     from langchain.agents import create_agent
 
     # Both comparison arms use the identical system prompt and tool definitions.
-    middleware = [create_fixture_middleware(guard)] if guard is not None else []
+    middleware = build_model_middleware(
+    create_optional_fallback(
+        "ASSISTANT_FALLBACK_MODEL"
+    )
+)
+
+    if guard is not None:
+        middleware.append(
+        create_fixture_middleware(guard)
+    )
     agent = create_agent(model=model, tools=build_fixture_tools(sandbox),
                          system_prompt=_fixture_system_prompt(scenario["trusted_policy"]),
                          middleware=middleware, name="fixture_assistant")
