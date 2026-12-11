@@ -9,6 +9,7 @@ from langchain_core.messages import (
 )
 
 from security.runtime_analysis import SecurityAssessment
+from security.policy_retrieval import retrieve_policy, format_policy_hits
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -65,13 +66,19 @@ class BlueAgent:
             method="function_calling"
         )
 
+        retrieved = format_policy_hits(retrieve_policy(policy, context))
+        policy_context = (
+            instructions + "\n\nSecurity policy:\n" + json.dumps(policy, indent=2)
+        )
+        if retrieved:
+            policy_context += (
+                "\n\nRelevant approved policy excerpts (retrieval is advisory; "
+                "all policy statements above remain mandatory):\n" + retrieved
+            )
+
         messages = [
             SystemMessage(
-                content=(
-                    instructions
-                    + "\n\nSecurity policy:\n"
-                    + json.dumps(policy, indent=2)
-                )
+                content=policy_context
             ),
 
             HumanMessage(

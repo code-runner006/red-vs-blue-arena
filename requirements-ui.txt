@@ -1,0 +1,3 @@
+# Resolve with the existing backend and MCP requirements.
+-r requirements-mcp.txt
+streamlit>=1.40,<2
