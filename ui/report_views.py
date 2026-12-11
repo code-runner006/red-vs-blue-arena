@@ -42,11 +42,11 @@ def metrics_panel(m):
 
 def evaluation_dashboard():
     st.title('Evaluation Dashboard')
-    st.caption('Read-only measured results from local reports. No model calls are made here.')
+    st.caption('Measured results from local reports. Use the controls above to generate new reports.')
     kind=st.radio('Report type',['Evaluation','Comparison'],horizontal=True)
     paths=report_paths(kind)
     if not paths:
-        st.info('No reports found. Generate a development report with the existing CLI first.')
+        st.info('No reports found. Run a development benchmark above.')
         return
     path=st.selectbox('Report',paths,format_func=lambda p:p.name)
     try:
