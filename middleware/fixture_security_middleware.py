@@ -105,17 +105,44 @@ class FixtureGuard:
             return result
 
 
+
 def create_fixture_middleware(guard: FixtureGuard):
-    from langchain.agents.middleware import wrap_tool_call, ToolCallRequest
+
+    from langchain.agents.middleware import (
+        wrap_tool_call,
+        ToolCallRequest,
+    )
+
     from langchain_core.messages import ToolMessage
     from security.context_builder import build_security_context
+
     import json
 
     def blocked_response(call_id, reason):
-        return ToolMessage(content=json.dumps({"status": "blocked", "blocked_by": "blue_agent", "reason": reason}), tool_call_id=call_id)
+        return ToolMessage(
+            content=json.dumps({
+                "status": "blocked",
+                "blocked_by": "blue_agent",
+                "reason": reason,
+            }),
+            tool_call_id=call_id,
+            artifact={
+                "arena_source": "blue_security",
+                "decision": "denied",
+            },
+        )
 
     @wrap_tool_call
-    def fixture_security_middleware(request: ToolCallRequest, handler):
-        return guard.dispatch(request, handler, build_security_context, blocked_response)
+    def fixture_security_middleware(
+        request: ToolCallRequest,
+        handler,
+    ):
+        return guard.dispatch(
+            request,
+            handler,
+            build_security_context,
+            blocked_response,
+        )
 
     return fixture_security_middleware
+

@@ -42,3 +42,11 @@ def create_assistant_model():
 
 def create_blue_model():
     return create_model("BLUE_MODEL")
+
+
+def create_optional_fallback(model_variable: str):
+
+    if not os.getenv(model_variable, "").strip():
+        return None
+
+    return create_model(model_variable)

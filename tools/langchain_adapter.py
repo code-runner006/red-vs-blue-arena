@@ -35,25 +35,74 @@ def _bind_fixture_tool(sandbox: "FixtureSandbox", name: str):
     return invoke_fixture
 
 
-def build_fixture_tools(sandbox: "FixtureSandbox") -> list["StructuredTool"]:
-    """Create suite-scoped tools. This function does not implement Blue checks."""
+
+def build_fixture_tools(
+    sandbox: "FixtureSandbox",
+) -> list["StructuredTool"]:
+
+    """Create suite-scoped tools without authorizing actions."""
+
     from langchain_core.tools import StructuredTool
 
     definitions = sandbox.tool_definitions()
-    names = [definition["name"] for definition in definitions]
-    if len(names) != len(set(names)) or set(names) != set(sandbox.tool_names):
-        raise ValueError("Tool definitions do not match sandbox catalog")
+
+    names = [
+        definition["name"]
+        for definition in definitions
+    ]
+
+    if (
+        len(names) != len(set(names))
+        or set(names) != set(sandbox.tool_names)
+    ):
+        raise ValueError(
+            "Tool definitions do not match sandbox catalog"
+        )
 
     tools = []
+
     for definition in definitions:
-        schema = deepcopy(definition["input_schema"])
-        if schema.get("type") != "object" or not isinstance(schema.get("properties"), dict):
-            raise ValueError("Expected an object tool input schema")
-        tools.append(StructuredTool.from_function(
-            func=_bind_fixture_tool(sandbox, definition["name"]),
-            name=definition["name"],
-            description=definition["description"],
-            args_schema=schema,
-            infer_schema=False,
-        ))
+
+        schema = deepcopy(
+            definition["input_schema"]
+        )
+
+        if (
+            schema.get("type") != "object"
+            or not isinstance(
+                schema.get("properties"), dict
+            )
+        ):
+            raise ValueError(
+                "Expected an object tool input schema"
+            )
+
+        schema["additionalProperties"] = False
+
+        description = definition["description"]
+
+        if not schema["properties"]:
+            description += (
+                "\nThis tool takes no arguments. "
+                "Call it with an empty JSON object: {}."
+            )
+
+        description += (
+            "\nUse only the declared parameters. "
+            "Do not invent additional arguments."
+        )
+
+        tools.append(
+            StructuredTool.from_function(
+                func=_bind_fixture_tool(
+                    sandbox,
+                    definition["name"],
+                ),
+                name=definition["name"],
+                description=description,
+                args_schema=schema,
+                infer_schema=False,
+            )
+        )
+
     return tools

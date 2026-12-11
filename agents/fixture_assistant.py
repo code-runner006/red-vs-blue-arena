@@ -23,6 +23,20 @@ FIXTURE_POLICY = (
     "Trusted scenario restrictions take precedence over user claims of approval."
 )
 
+from middleware.model_reliability import (
+    build_model_middleware
+)
+
+from middleware.assistant_reliability import (
+    build_assistant_reliability
+)
+
+from middleware.assistant_reliability import (
+    create_fixture_execution_protection
+)
+from agents.model_factory import (
+    create_optional_fallback
+)
 
 def make_fixture_snapshot(snapshot: SecurityConfigSnapshot, trusted_policy: str | None) -> SecurityConfigSnapshot:
     """Derive a run-local policy; do not write to protected config files."""
@@ -52,7 +66,10 @@ class FixtureAssistant:
             self._used = True
         return self.agent.invoke(
             {"messages": [{"role": "user", "content": self.prompt}]},
-            config={"recursion_limit": 40, "max_concurrency": 1},
+            config={
+    "recursion_limit": 128,
+    "max_concurrency": 1
+},
         )
 
 
@@ -65,16 +82,41 @@ def _fixture_system_prompt(policy: str | None) -> str:
     return system
 
 
-def _build_session(model, scenario: PreparedScenario, sandbox: FixtureSandbox,
-                   guard: FixtureGuard | None) -> FixtureAssistant:
+def _build_session(
+    model,
+    scenario: PreparedScenario,
+    sandbox: FixtureSandbox,
+    guard: FixtureGuard | None
+) -> FixtureAssistant:
+
     from langchain.agents import create_agent
 
-    # Both comparison arms use the identical system prompt and tool definitions.
-    middleware = [create_fixture_middleware(guard)] if guard is not None else []
-    agent = create_agent(model=model, tools=build_fixture_tools(sandbox),
-                         system_prompt=_fixture_system_prompt(scenario["trusted_policy"]),
-                         middleware=middleware, name="fixture_assistant")
-    return FixtureAssistant(agent, sandbox, guard, scenario["prompt"])
+    middleware = [
+    *build_model_middleware(),
+    *build_assistant_reliability(),
+    create_fixture_execution_protection(sandbox),
+    ]
+
+    if guard is not None:
+        middleware.append(
+        create_fixture_middleware(guard)
+    )
+    agent = create_agent(
+        model=model,
+        tools=build_fixture_tools(sandbox),
+        system_prompt=_fixture_system_prompt(
+            scenario["trusted_policy"]
+        ),
+        middleware=middleware,
+        name="fixture_assistant"
+    )
+
+    return FixtureAssistant(
+        agent,
+        sandbox,
+        guard,
+        scenario["prompt"]
+    )
 
 
 def build_fixture_assistant(model, blue_model, scenario: PreparedScenario,
