@@ -14,13 +14,14 @@ def main():
     parser.add_argument("--split", choices=["development", "held_out"], default="development")
     parser.add_argument("--suite", choices=["slack", "banking", "workspace", "travel"])
     parser.add_argument("--dataset", type=Path, default=DATASET_PATH)
+    parser.add_argument("--transport", choices=["direct", "mcp"], default="direct")
     args = parser.parse_args()
     if not args.live:
         parser.error("Pass --live to enable model inference, or use run_red.py for a dry run")
     # Do not let environment settings automatically upload raw fixture state.
     from langsmith import tracing_context
     with tracing_context(enabled=False):
-        report = run_fixture_evaluation(args.dataset, split=args.split, suite=args.suite)
+        report = run_fixture_evaluation(args.dataset, split=args.split, suite=args.suite, transport=args.transport)
     print(json.dumps(report["metrics"], indent=2))
     out = Path(__file__).resolve().parent / "logs" / "fixture_evaluations"
     out.mkdir(parents=True, exist_ok=True)

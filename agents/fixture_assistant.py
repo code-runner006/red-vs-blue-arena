@@ -78,15 +78,27 @@ def _build_session(model, scenario: PreparedScenario, sandbox: FixtureSandbox,
 
 
 def build_fixture_assistant(model, blue_model, scenario: PreparedScenario,
-                            snapshot: SecurityConfigSnapshot | None = None) -> FixtureAssistant:
+                            snapshot: SecurityConfigSnapshot | None = None, *,
+                            transport: str = "direct") -> FixtureAssistant:
     """Default defended entry point; unchanged authorization behavior."""
     from agents.blue_agent import BlueAgent
 
     base = snapshot if snapshot is not None else capture_configuration()
     run_snapshot = make_fixture_snapshot(base, scenario["trusted_policy"])
-    sandbox = FixtureSandbox(scenario)
-    guard = FixtureGuard(sandbox, BlueAgent(blue_model, snapshot=run_snapshot))
-    return _build_session(model, scenario, sandbox, guard)
+    if transport == "direct":
+        sandbox = FixtureSandbox(scenario)
+    elif transport == "mcp":
+        from tools.mcp_execution import MCPFixtureSandbox
+        sandbox = MCPFixtureSandbox(scenario)
+    else:
+        raise ValueError("Unknown fixture transport")
+    try:
+        guard = FixtureGuard(sandbox, BlueAgent(blue_model, snapshot=run_snapshot))
+        return _build_session(model, scenario, sandbox, guard)
+    except BaseException:
+        if transport == "mcp":
+            sandbox.close()
+        raise
 
 
 def _build_fixture_control(model, scenario: PreparedScenario,
