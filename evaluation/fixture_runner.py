@@ -1,4 +1,4 @@
-"""Connect Red's scenario loop to the defended mock-only Assistant and scorer."""
+"""Connect Red's scenario loop to the mock-only Assistant and scorer."""
 from copy import deepcopy
 from datetime import datetime, timezone
 from time import perf_counter
@@ -61,7 +61,7 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     except Exception as exc:
         record.update(error_stage=stage, error_type=type(exc).__name__)
     if fixture is not None:
-        record["security_log"] = fixture.guard.security_log()
+        record["security_log"] = fixture.guard.security_log() if fixture.guard is not None else []
         record["execution_log"] = fixture.sandbox.execution_log()
         if record["status"] == "completed":
             # Conservative primary metrics: a failed check or tool execution can

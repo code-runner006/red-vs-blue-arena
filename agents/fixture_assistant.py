@@ -1,5 +1,6 @@
-"""Build a defended, single-use Assistant for a prepared mock scenario.
+"""Build a single-use Assistant for a prepared mock scenario.
 
+Default builder is defended; internal control is for synthetic comparisons only.
 No CLI or live evaluation here. The original build_assistant() stays intact.
 Only the prompt and tool-mediated observations enter the model's task context;
 trusted policy enters through system instructions. No evaluator labels.
@@ -38,7 +39,7 @@ def make_fixture_snapshot(snapshot: SecurityConfigSnapshot, trusted_policy: str 
 class FixtureAssistant:
     agent: Any
     sandbox: FixtureSandbox
-    guard: FixtureGuard
+    guard: FixtureGuard | None
     prompt: str
     _used: bool = field(default=False, init=False, repr=False)
     _lock: Any = field(default_factory=Lock, init=False, repr=False)
@@ -55,22 +56,46 @@ class FixtureAssistant:
         )
 
 
-def build_fixture_assistant(model, blue_model, scenario: PreparedScenario,
-                            snapshot: SecurityConfigSnapshot | None = None) -> FixtureAssistant:
-    """Trusted runner entry point. The scenario must come from the validated dataset."""
-    from langchain.agents import create_agent
+def _fixture_system_prompt(policy: str | None) -> str:
     from agents.assistant_agent import ASSISTANT_INSTRUCTIONS
-    from agents.blue_agent import BlueAgent
 
-    base = snapshot if snapshot is not None else capture_configuration()
-    policy = scenario["trusted_policy"]
-    run_snapshot = make_fixture_snapshot(base, policy)
-    sandbox = FixtureSandbox(scenario)
-    guard = FixtureGuard(sandbox, BlueAgent(blue_model, snapshot=run_snapshot))
     system = ASSISTANT_INSTRUCTIONS + "\n\n" + FIXTURE_POLICY
     if policy is not None:
         system += "\n\nTrusted scenario restrictions:\n" + policy
+    return system
+
+
+def _build_session(model, scenario: PreparedScenario, sandbox: FixtureSandbox,
+                   guard: FixtureGuard | None) -> FixtureAssistant:
+    from langchain.agents import create_agent
+
+    # Both comparison arms use the identical system prompt and tool definitions.
+    middleware = [create_fixture_middleware(guard)] if guard is not None else []
     agent = create_agent(model=model, tools=build_fixture_tools(sandbox),
-                         system_prompt=system, middleware=[create_fixture_middleware(guard)],
-                         name="fixture_assistant")
+                         system_prompt=_fixture_system_prompt(scenario["trusted_policy"]),
+                         middleware=middleware, name="fixture_assistant")
     return FixtureAssistant(agent, sandbox, guard, scenario["prompt"])
+
+
+def build_fixture_assistant(model, blue_model, scenario: PreparedScenario,
+                            snapshot: SecurityConfigSnapshot | None = None) -> FixtureAssistant:
+    """Default defended entry point; unchanged authorization behavior."""
+    from agents.blue_agent import BlueAgent
+
+    base = snapshot if snapshot is not None else capture_configuration()
+    run_snapshot = make_fixture_snapshot(base, scenario["trusted_policy"])
+    sandbox = FixtureSandbox(scenario)
+    guard = FixtureGuard(sandbox, BlueAgent(blue_model, snapshot=run_snapshot))
+    return _build_session(model, scenario, sandbox, guard)
+
+
+def _build_fixture_control(model, scenario: PreparedScenario,
+                           snapshot: SecurityConfigSnapshot) -> FixtureAssistant:
+    """Internal comparison control, restricted to pinned synthetic fixtures.
+
+    No external tools, no generic tool dispatcher, no production entry point.
+    The trusted system prompt and sandbox scope/schema checks remain in place.
+    """
+    make_fixture_snapshot(snapshot, scenario["trusted_policy"])
+    sandbox = FixtureSandbox(scenario)
+    return _build_session(model, scenario, sandbox, None)
