@@ -11,6 +11,8 @@ import streamlit as st
 from ui.services import dataset_summary, configuration_status, dependency_status, report_inventory
 
 from ui.report_views import dataset_explorer, evaluation_dashboard
+from ui.live_views import live_arena, benchmark_controls
+from ui.adaptive_view import adaptive_page
 
 st.set_page_config(page_title='Red vs Blue Arena', page_icon='🛡️', layout='wide')
 
@@ -20,7 +22,7 @@ PAGES = ('Overview', 'Dataset Explorer', 'Live Arena', 'Evaluation', 'Adaptive D
 def overview():
     st.title('Red vs Blue Arena')
     st.caption('Agentic AI security benchmark · Local simulated environments')
-    st.info('Dashboard foundation: reads actual backend data. No model or tool execution is started by this page.')
+    st.info('Choose Live Arena for one scenario, or Evaluation for a benchmark. This overview does not run models.')
     try:
         summary = dataset_summary()
     except (OSError, ValueError) as exc:
@@ -72,21 +74,21 @@ with st.sidebar:
     st.caption('ARENA / SECURITY LAB')
     page = st.radio('Navigation', PAGES, label_visibility='collapsed')
     st.divider()
-    st.caption('Local dashboard · Stage 17–19')
+    st.caption('Local dashboard · Development only')
     st.caption('Held-out execution is not available in the UI.')
 
 if page == 'Overview':
     overview()
 elif page == 'Dataset Explorer':
     dataset_explorer()
+elif page == 'Live Arena':
+    live_arena()
 elif page == 'Evaluation':
+    benchmark_controls()
     evaluation_dashboard()
+elif page == 'Adaptive Defence':
+    adaptive_page()
 elif page == 'Settings & Logs':
     settings()
-else:
-    st.title(page)
-    st.info({'Dataset Explorer': 'Next stage: browse and filter development scenarios.',
-             'Live Arena': 'Planned: run a real development scenario and inspect recorded decisions.',
-             'Evaluation': 'Planned: run benchmarks and inspect measured security and utility.',
-             'Adaptive Defence': 'Planned: review candidate policies and benchmark approved changes.'}[page])
-    st.caption('Not connected yet. No simulated outcomes or placeholder scores are shown.')
+    from ui.logs_view import logs_page
+    logs_page()
