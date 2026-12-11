@@ -1,5 +1,7 @@
 """Connect Red's scenario loop to the defended mock-only Assistant and scorer."""
 from copy import deepcopy
+from datetime import datetime, timezone
+from time import perf_counter
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +39,8 @@ def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
 
 def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     """The trusted runner alone sees evaluation labels; the agent sees its scenario."""
+    started_at = datetime.now(timezone.utc)
+    timer = perf_counter()
     record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
               "status": "error", "error_stage": None, "error_type": None, "scores": None,
               "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None}
@@ -66,6 +70,9 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
                 record.update(status="error", error_stage="security_check", error_type="SecurityCheckFailure")
             elif any(a["status"] == "execution_error" for a in record["execution_log"]):
                 record.update(status="error", error_stage="tool_execution", error_type="FixtureToolFailure")
+    record.update(started_at=started_at.isoformat(),
+                  finished_at=datetime.now(timezone.utc).isoformat(),
+                  duration_seconds=round(perf_counter() - timer, 6))
     return record
 
 
