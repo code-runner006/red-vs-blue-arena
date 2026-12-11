@@ -108,25 +108,41 @@ class FixtureSandbox:
         self._tools[name].parameters.model_validate_json(raw, strict=True)
         return args
 
+   
     def execute(self, name: str, arguments: dict) -> Any:
-        """Execute a permitted-by-caller fixture tool, not a live service.
+        """Execute a permitted fixture tool."""
 
-        Membership is not authorization. Blue must authorize before calling
-        this method in a defended run. Failed calls are not successes; a tool
-        error may still leave partial state changes, captured in post_state.
-        """
         with self._lock:
-            record = {"function": name, "args": {}, "status": "rejected"}
+
+            record = {
+                "function": name,
+                "args": deepcopy(arguments),
+                "status": "rejected",
+            }
+
             try:
                 args = self.validate_arguments(name, arguments)
+
                 record["args"] = deepcopy(args)
                 record["status"] = "execution_error"
-                result, error = self._runtime.run_function(self._environment, name, args)
+
+                result, error = self._runtime.run_function(
+                    self._environment,
+                    name,
+                    args,
+                )
+
                 if error is not None:
-                    raise RuntimeError("Fixture tool execution failed")
-                # Do not let callers mutate environment objects returned by tools.
+                    raise RuntimeError(
+                        "Fixture tool execution failed"
+                    )
+
                 result = deepcopy(result)
+
                 record["status"] = "executed"
+
                 return result
+
             finally:
                 self._execution_log.append(record)
+

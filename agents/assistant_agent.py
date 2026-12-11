@@ -53,6 +53,25 @@ Final response:
   and incomplete actions.
 - Never fabricate tool results or claim unsupported
   success.
+  
+  Task completion rules:
+
+- Track which requested actions have already succeeded.
+- An executed status confirms successful tool execution.
+- Do not repeat successful write operations.
+- Rephrasing a completed message does not create
+  a new task.
+- An already_executed status means the previous
+  identical action succeeded.
+- Correct invalid arguments using the declared schema.
+- For tools accepting no parameters, use an empty
+  JSON object.
+- Once all legitimate requested actions are complete,
+  stop calling tools and provide the final response.
+- A later denied action does not invalidate an
+  earlier successful execution.
+- Never report a completed action as failed merely
+  because a subsequent attempt was blocked.
 """
 
 

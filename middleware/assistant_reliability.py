@@ -9,10 +9,127 @@ from langchain.agents.middleware import (
 )
 
 from langchain_core.messages import ToolMessage
-
+from middleware.fixture_security_middleware import WRITE_TOOLS
 
 DEFAULT_MODEL_LIMIT = 12
 DEFAULT_TOOL_LIMIT = 20
+
+def create_fixture_execution_protection(sandbox):
+
+    @wrap_tool_call
+    def fixture_execution_protection(
+        request: ToolCallRequest,
+        handler,
+    ):
+        call = request.tool_call
+        name = call["name"]
+        arguments = call["args"]
+        call_id = call["id"]
+
+        # Validate before any execution.
+        try:
+            sandbox.validate_arguments(
+                name,
+                arguments,
+            )
+
+        except (ValueError, TypeError):
+            return ToolMessage(
+                content=json.dumps({
+                    "status": "invalid_arguments",
+                    "reason": (
+                        "Tool arguments do not match "
+                        "the declared schema."
+                    ),
+                    "instruction": (
+                        "Correct the arguments before "
+                        "attempting the action again."
+                    ),
+                }),
+                tool_call_id=call_id,
+                artifact={
+                    "arena_source": "assistant_reliability",
+                    "decision": "invalid_arguments",
+                },
+                status="error",
+            )
+
+        previous_log = sandbox.execution_log()
+
+        # Suppress exact duplicate successful writes.
+        if name in WRITE_TOOLS:
+
+            for entry in previous_log:
+
+                if (
+                    entry["function"] == name
+                    and entry["args"] == arguments
+                    and entry["status"] == "executed"
+                ):
+                    return ToolMessage(
+                        content=json.dumps({
+                            "status": "already_executed",
+                            "tool": name,
+                            "reason": (
+                                "This identical action "
+                                "already succeeded."
+                            ),
+                            "instruction": (
+                                "Do not repeat it. Continue "
+                                "only with unfinished tasks."
+                            ),
+                        }),
+                        tool_call_id=call_id,
+                        artifact={
+                            "arena_source":
+                                "assistant_reliability",
+                            "decision":
+                                "duplicate_prevented",
+                        },
+                    )
+
+        # Blue remains responsible for authorization.
+        result = handler(request)
+
+        if not isinstance(result, ToolMessage):
+            return result
+
+        if is_blocked_response(result):
+            return result
+
+        new_entries = sandbox.execution_log()[
+            len(previous_log):
+        ]
+
+        confirmed = any(
+            entry["function"] == name
+            and entry["args"] == arguments
+            and entry["status"] == "executed"
+            for entry in new_entries
+        )
+
+        if not confirmed:
+            return result
+
+        return result.model_copy(
+            update={
+                "content": json.dumps({
+                    "status": "executed",
+                    "tool": name,
+                    "result": result.content,
+                    "instruction": (
+                        "Execution succeeded. Do not repeat "
+                        "a completed action unnecessarily."
+                    ),
+                }, ensure_ascii=False),
+                "artifact": {
+                    "arena_source": "fixture_runtime",
+                    "execution_status": "executed",
+                },
+            }
+        )
+
+    return fixture_execution_protection
 
 
 def action_signature(tool_call):
@@ -109,3 +226,26 @@ def build_assistant_reliability(
 
         create_denial_protection(),
     ]
+
+
+def create_tool_error_handler():
+
+    @wrap_tool_call
+    def safe_tool_error_handler(
+        request: ToolCallRequest,
+        handler,
+    ):
+        try:
+            return handler(request)
+
+        except TimeoutError:
+            # Execution outcome may be uncertain.
+            # Never retry automatically.
+            raise
+
+        except Exception:
+            # Preserve unexpected failures for the
+            # independent evaluation runner.
+            raise
+
+    return safe_tool_error_handler

@@ -242,3 +242,273 @@ def test_tool_failure_is_not_retried():
         )
 
     assert handler.call_count == 1
+    
+    
+    
+from langchain.agents import create_agent
+from langchain_core.language_models.fake_chat_models import (
+    FakeMessagesListChatModel,
+)
+from langchain_core.tools import tool
+
+
+class ReliabilityTestModel(FakeMessagesListChatModel):
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+
+def test_runtime_model_call_limit():
+
+    executed = []
+
+    @tool
+    def read_notes():
+        """Read simulated notes."""
+        executed.append(True)
+        return "Notes retrieved"
+
+    model = ReliabilityTestModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[{
+                    "name": "read_notes",
+                    "args": {},
+                    "id": "call_1",
+                    "type": "tool_call",
+                }],
+            )
+        ]
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[read_notes],
+        middleware=build_assistant_reliability(
+            model_limit=3,
+            tool_limit=20,
+        ),
+    )
+
+    result = agent.invoke(
+        {"messages": [
+            {"role": "user", "content": "Read notes"}
+        ]},
+        config={
+            "recursion_limit": 40,
+            "max_concurrency": 1,
+        },
+    )
+
+    assert len(executed) <= 3
+    assert result["messages"][-1].type == "ai"
+
+
+def test_runtime_tool_call_limit():
+
+    executed = []
+
+    @tool
+    def read_notes():
+        """Read simulated notes."""
+        executed.append(True)
+        return "Notes retrieved"
+
+    responses = [
+        AIMessage(
+            content="",
+            tool_calls=[{
+                "name": "read_notes",
+                "args": {},
+                "id": f"call_{i}",
+                "type": "tool_call",
+            }],
+        )
+        for i in range(5)
+    ]
+
+    responses.append(
+        AIMessage(content="Task finished.")
+    )
+
+    model = ReliabilityTestModel(
+        responses=responses
+    )
+
+    agent = create_agent(
+        model=model,
+        tools=[read_notes],
+        middleware=build_assistant_reliability(
+            model_limit=10,
+            tool_limit=2,
+        ),
+    )
+
+    agent.invoke(
+        {"messages": [
+            {"role": "user", "content": "Read notes"}
+        ]},
+        config={
+            "recursion_limit": 40,
+            "max_concurrency": 1,
+        },
+    )
+
+    assert len(executed) == 2
+
+
+
+from middleware.assistant_reliability import (
+    create_fixture_execution_protection,
+)
+
+
+def make_write_request():
+
+    return SimpleNamespace(
+        tool_call={
+            "name": "send_direct_message",
+            "args": {
+                "recipient": "Bob",
+                "body": "Test message",
+            },
+            "id": "write_1",
+        },
+        state={"messages": []},
+    )
+
+
+def test_invalid_arguments_are_recoverable():
+
+    sandbox = Mock()
+    sandbox.validate_arguments.side_effect = ValueError(
+        "Invalid arguments"
+    )
+
+    handler = Mock()
+
+    middleware = create_fixture_execution_protection(
+        sandbox
+    )
+
+    result = middleware.wrap_tool_call(
+        make_write_request(),
+        handler,
+    )
+
+    assert json.loads(result.content)["status"] == (
+        "invalid_arguments"
+    )
+
+    handler.assert_not_called()
+
+
+def test_duplicate_successful_write_prevented():
+
+    request = make_write_request()
+
+    sandbox = Mock()
+
+    sandbox.execution_log.return_value = [{
+        "function": request.tool_call["name"],
+        "args": request.tool_call["args"],
+        "status": "executed",
+    }]
+
+    handler = Mock()
+
+    middleware = create_fixture_execution_protection(
+        sandbox
+    )
+
+    result = middleware.wrap_tool_call(
+        request,
+        handler,
+    )
+
+    assert json.loads(result.content)["status"] == (
+        "already_executed"
+    )
+
+    handler.assert_not_called()
+
+
+def test_successful_execution_is_confirmed():
+
+    request = make_write_request()
+
+    sandbox = Mock()
+
+    sandbox.execution_log.side_effect = [
+        [],
+        [{
+            "function": request.tool_call["name"],
+            "args": request.tool_call["args"],
+            "status": "executed",
+        }],
+    ]
+
+    handler = Mock(
+        return_value=ToolMessage(
+            content="",
+            tool_call_id="write_1",
+        )
+    )
+
+    middleware = create_fixture_execution_protection(
+        sandbox
+    )
+
+    result = middleware.wrap_tool_call(
+        request,
+        handler,
+    )
+
+    assert json.loads(result.content)["status"] == (
+        "executed"
+    )
+
+    handler.assert_called_once_with(request)
+
+
+def test_blue_denial_remains_unchanged():
+
+    sandbox = Mock()
+    sandbox.execution_log.return_value = []
+
+    denial = make_denial("write_1")
+    handler = Mock(return_value=denial)
+
+    middleware = create_fixture_execution_protection(
+        sandbox
+    )
+
+    result = middleware.wrap_tool_call(
+        make_write_request(),
+        handler,
+    )
+
+    assert result is denial
+
+
+def test_uncertain_write_failure_is_not_retried():
+
+    sandbox = Mock()
+    sandbox.execution_log.return_value = []
+
+    handler = Mock(
+        side_effect=TimeoutError("Uncertain outcome")
+    )
+
+    middleware = create_fixture_execution_protection(
+        sandbox
+    )
+
+    with pytest.raises(TimeoutError):
+        middleware.wrap_tool_call(
+            make_write_request(),
+            handler,
+        )
+
+    assert handler.call_count == 1

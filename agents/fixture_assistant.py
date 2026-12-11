@@ -31,6 +31,9 @@ from middleware.assistant_reliability import (
     build_assistant_reliability
 )
 
+from middleware.assistant_reliability import (
+    create_fixture_execution_protection
+)
 from agents.model_factory import (
     create_optional_fallback
 )
@@ -63,7 +66,10 @@ class FixtureAssistant:
             self._used = True
         return self.agent.invoke(
             {"messages": [{"role": "user", "content": self.prompt}]},
-            config={"recursion_limit": 40, "max_concurrency": 1},
+            config={
+    "recursion_limit": 128,
+    "max_concurrency": 1
+},
         )
 
 
@@ -86,15 +92,15 @@ def _build_session(
     from langchain.agents import create_agent
 
     middleware = [
-        *build_model_middleware(),
-        *build_assistant_reliability(),
+    *build_model_middleware(),
+    *build_assistant_reliability(),
+    create_fixture_execution_protection(sandbox),
     ]
 
     if guard is not None:
         middleware.append(
-            create_fixture_middleware(guard)
-        )
-
+        create_fixture_middleware(guard)
+    )
     agent = create_agent(
         model=model,
         tools=build_fixture_tools(sandbox),

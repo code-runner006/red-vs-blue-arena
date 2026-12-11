@@ -73,8 +73,17 @@ def test_langchain_schema_and_metadata():
     box = FakeSandbox()
     tools = build_fixture_tools(box)
     assert tuple(tool.name for tool in tools) == box.tool_names
-    assert tools[0].description == box.definitions[0]["description"]
-    assert tools[0].args_schema == box.definitions[0]["input_schema"]
+    assert tools[0].description == (
+    box.definitions[0]["description"]
+    + "\nUse only the declared parameters. "
+    + "Do not invent additional arguments."
+)
+
+    assert tools[0].args_schema["additionalProperties"] is False
+    assert tools[0].args_schema == {
+    **box.definitions[0]["input_schema"],
+    "additionalProperties": False,
+}
     assert tools[0].args_schema is not box.definitions[0]["input_schema"]
 
 
