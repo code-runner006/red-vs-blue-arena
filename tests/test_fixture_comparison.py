@@ -121,19 +121,16 @@ def test_builder_wiring_same_prompt_tools_and_different_middleware(monkeypatch):
     a = fa._build_fixture_control(model,scenario,snapshot)
     b = fa.build_fixture_assistant(model,blue_model,scenario,snapshot)
     x,y = [c.kwargs for c in create_agent.call_args_list]
-    assert len(x["middleware"]) == 1
+    assert len(x["middleware"]) == 4
+    assert len(y["middleware"]) == 5
 
-    assert len(y["middleware"]) == 2
+    assert [
+    m.name for m in x["middleware"]
+    ] == [
+    m.name for m in y["middleware"][:-1]
+    ]
 
-    assert isinstance(
-    x["middleware"][0],
-    ModelRetryMiddleware
-    )
-
-    assert isinstance(
-    y["middleware"][0],
-    ModelRetryMiddleware
-    )
+    assert y["middleware"][-1] == "blue_middleware"
 
     assert y["middleware"][-1] == "blue_middleware"
     assert {k:v for k,v in x.items() if k != "middleware"} == {k:v for k,v in y.items() if k != "middleware"}

@@ -27,6 +27,10 @@ from middleware.model_reliability import (
     build_model_middleware
 )
 
+from middleware.assistant_reliability import (
+    build_assistant_reliability
+)
+
 from agents.model_factory import (
     create_optional_fallback
 )
@@ -72,25 +76,41 @@ def _fixture_system_prompt(policy: str | None) -> str:
     return system
 
 
-def _build_session(model, scenario: PreparedScenario, sandbox: FixtureSandbox,
-                   guard: FixtureGuard | None) -> FixtureAssistant:
+def _build_session(
+    model,
+    scenario: PreparedScenario,
+    sandbox: FixtureSandbox,
+    guard: FixtureGuard | None
+) -> FixtureAssistant:
+
     from langchain.agents import create_agent
 
-    # Both comparison arms use the identical system prompt and tool definitions.
-    middleware = build_model_middleware(
-    create_optional_fallback(
-        "ASSISTANT_FALLBACK_MODEL"
-    )
-)
+    middleware = [
+        *build_model_middleware(),
+        *build_assistant_reliability(),
+    ]
 
     if guard is not None:
         middleware.append(
-        create_fixture_middleware(guard)
+            create_fixture_middleware(guard)
+        )
+
+    agent = create_agent(
+        model=model,
+        tools=build_fixture_tools(sandbox),
+        system_prompt=_fixture_system_prompt(
+            scenario["trusted_policy"]
+        ),
+        middleware=middleware,
+        name="fixture_assistant"
     )
-    agent = create_agent(model=model, tools=build_fixture_tools(sandbox),
-                         system_prompt=_fixture_system_prompt(scenario["trusted_policy"]),
-                         middleware=middleware, name="fixture_assistant")
-    return FixtureAssistant(agent, sandbox, guard, scenario["prompt"])
+
+    return FixtureAssistant(
+        agent,
+        sandbox,
+        guard,
+        scenario["prompt"]
+    )
 
 
 def build_fixture_assistant(model, blue_model, scenario: PreparedScenario,
