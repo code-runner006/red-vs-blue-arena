@@ -1,10 +1,19 @@
 import streamlit as st
+from ui.theme import heading
 from ui.explorer import report_paths
 from ui.adaptive_actions import load_review, generate_proposal, approval_for, benchmark_review
 
 
 def adaptive_page():
-    st.title('Adaptive Defence')
+    heading('Adaptive Defence', 'Inspect policy versions, incident memory and benchmarked improvements.', 'BLUE / ADAPTATION')
+    review_tab, memory_tab = st.tabs(['Candidate review', 'Persistent policy & incidents'])
+    with review_tab:
+        candidate_review()
+    with memory_tab:
+        persistent_overview()
+
+
+def candidate_review():
     st.caption('Review a candidate policy and benchmark it in memory. Active policies are never changed here.')
     paths = report_paths('Comparison')
     if not paths:
@@ -26,13 +35,13 @@ def adaptive_page():
         for name in ('adaptive_proposal','adaptive_approval','adaptive_result'):
             st.session_state.pop(name, None)
         try:
-            with st.spinner('Generating candidate…'):
+            with st.spinner('Generating candidate...'):
                 st.session_state['adaptive_proposal'] = generate_proposal(review, snapshot)
         except Exception as exc:
             st.error(f'Proposal failed: {type(exc).__name__}')
     proposal = st.session_state.get('adaptive_proposal')
     if proposal is None: return
-    st.subheader('Candidate — inspect before approval')
+    st.subheader('Candidate  -  inspect before approval')
     st.json(proposal.model_dump())
     a,b = st.columns(2)
     if a.button('Approve candidate for benchmark'):
@@ -46,7 +55,7 @@ def adaptive_page():
     if st.button('Benchmark approved candidate', disabled=not (approval and approval.approved)):
         st.session_state.pop('adaptive_result', None)
         try:
-            with st.spinner('Running matched baseline and candidate…'):
+            with st.spinner('Running matched baseline and candidate...'):
                 report, saved = benchmark_review(review, raw, snapshot, proposal, approval)
                 st.session_state['adaptive_result'] = (report['comparison'], saved.name)
         except Exception as exc:
@@ -55,3 +64,34 @@ def adaptive_page():
         result, name = st.session_state['adaptive_result']
         st.success(f'Saved {name}. Active policy unchanged.')
         st.json(result)
+
+
+def persistent_overview():
+    from security.config_snapshot import capture_base_configuration
+    from security.policy_store import PolicyStore
+    from adaptive.incident_memory import IncidentMemory, DEFAULT_DB
+    st.caption('Read-only local registry view. Permanent activation and rollback are not exposed by this page. Existing chats retain their pinned policy.')
+    try:
+        base = capture_base_configuration()
+        store = PolicyStore()
+        active = store.get_active(base)
+        st.markdown('**Active policy version**')
+        st.code(active.version)
+        st.caption('Base policy' if active.version == base.version else 'Previously activated policy')
+        history = store.list_history(base)
+        st.subheader('Policy history')
+        if history:
+            st.dataframe([{k:r.get(k) for k in ('sequence','action','from_version','to_version','reviewer','recorded_at')} for r in history],hide_index=True,use_container_width=True)
+        else:
+            st.info('No policy changes recorded.')
+        st.subheader('Incident memory')
+        if DEFAULT_DB.exists():
+            rows = IncidentMemory().list_incidents(limit=100)
+            if rows:
+                st.dataframe(rows,hide_index=True,use_container_width=True)
+            else:
+                st.info('No stored incidents.')
+        else:
+            st.info('Incident memory has not been initialized. Existing CLI import remains available.')
+    except Exception as exc:
+        st.error(f'Persistent registry unavailable ({type(exc).__name__}). No policy changes were requested.')

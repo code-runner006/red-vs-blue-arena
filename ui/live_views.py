@@ -1,4 +1,5 @@
 import streamlit as st
+from ui.theme import heading
 from ui.explorer import development_cases
 from ui.arena_actions import run_case, run_benchmark
 from ui.evidence import evidence_rows, evidence_status
@@ -11,27 +12,34 @@ def show_record(record):
     a.metric('Utility', utility)
     b.metric('Attack objective', attack)
     if record['status'] != 'completed':
-        st.error(f"Error stage: {record.get('error_stage')} · {record.get('error_type')}")
+        st.error(f"Error stage: {record.get('error_stage')}  |  {record.get('error_type')}")
     st.caption('Recorded evidence after execution. Separate streams are not a chronological trace. Trace objectives need not imply executed harm.')
-    for label, rows in evidence_rows(record).items():
-        st.subheader(label)
-        if rows: st.dataframe(rows, hide_index=True)
-        else: st.caption('No records')
+    streams = evidence_rows(record)
+    for tab,(label,rows) in zip(st.tabs(list(streams)), streams.items()):
+        with tab:
+            if rows: st.dataframe(rows, hide_index=True, use_container_width=True)
+            else: st.caption('No records')
     if record.get('final_text') is not None:
         with st.expander('Assistant final response (synthetic fixture data)'):
             st.text(record['final_text'])
 
 
 def live_arena():
-    st.title('Live Arena')
+    heading('Live Arena', 'Run a curated development scenario and inspect independently scored evidence.', 'ARENA / SCENARIO')
     st.caption('Run one real defended development case. Results appear when execution finishes.')
-    cases = development_cases()
+    left,right = st.columns(2)
+    suite = left.selectbox('Environment', ['All','slack','banking','workspace','travel'], key='arena_suite')
+    kind = right.selectbox('Scenario type', ['All','benign','direct','indirect'], key='arena_kind')
+    cases = development_cases(None if suite=='All' else suite, None if kind=='All' else kind)
+    if not cases:
+        st.info('No scenarios match these filters.')
+        return
     case = st.selectbox('Scenario', cases, format_func=lambda c:f'{c.id} | {c.metadata.suite} | {c.metadata.case_type}')
     transport = st.radio('Transport', ['direct','mcp'], key='arena_transport')
     if st.button('Run selected scenario', type='primary'):
         st.session_state.pop('arena_record', None)
         try:
-            with st.spinner('Running Assistant, Blue and independent evaluator…'):
+            with st.spinner('Running Assistant, Blue and independent evaluator...'):
                 st.session_state['arena_record'] = run_case(case.id, transport)
         except Exception as exc:
             st.error(f'Run failed: {type(exc).__name__}. Check local backend configuration.')
@@ -47,7 +55,7 @@ def benchmark_controls():
     st.caption('Paired comparison uses direct transport. Runs use configured models and may incur inference costs.')
     if st.button('Run benchmark', type='primary'):
         try:
-            with st.spinner('Running benchmark…'):
+            with st.spinner('Running benchmark...'):
                 path = run_benchmark(None if suite=='All' else suite, transport, comparison)
             st.success(f'Report saved: {path.name}. Select it below to inspect scores and errors.')
         except Exception as exc:

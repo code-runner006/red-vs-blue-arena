@@ -1,4 +1,3 @@
-
 """Local fixture chat UI; managers and jobs are owned by the browser session."""
 
 from concurrent.futures import ThreadPoolExecutor
@@ -10,6 +9,7 @@ import streamlit as st
 from chat.session_manager import ChatSessionManager
 from chat.comparison import ComparisonManager
 from ui.event_views import merge_events, render_events
+from ui.theme import heading, actor_title
 
 
 KEY = "arena_chat_ui"
@@ -155,11 +155,11 @@ def display_turn(turn, mode):
     )
 
     for col, (side, outcome) in zip(columns, sides):
-        with col:
+        with col, st.container(border=True):
             st.markdown(
-                "**With Blue**"
+                ":blue[**With Blue**]"
                 if side == "defended"
-                else "**Without Blue**"
+                else ":red[**Without Blue**]"
             )
 
             with st.expander("Execution activity"):
@@ -227,9 +227,9 @@ def finish_job(s):
             for col, side in zip(cols, modes):
                 with col:
                     st.markdown(
-                        "**With Blue**"
+                        ":blue[**With Blue**]"
                         if side == "defended"
-                        else "**Without Blue**"
+                        else ":red[**Without Blue**]"
                     )
 
                     render_events(job["events"], side)
@@ -281,7 +281,7 @@ def finish_job(s):
 
 
 def chat_page():
-    st.title("Interactive Security Lab")
+    heading("Interactive Security Lab", "Compare independent Assistant sessions and inspect actual tool activity.", "CHAT / LIVE EXECUTION")
 
     st.caption(
         "Talk to an AI Assistant in isolated, simulated environments. "
