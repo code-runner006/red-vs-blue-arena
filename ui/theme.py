@@ -10,7 +10,7 @@ def apply_theme():
     [data-testid="stMetricLabel"] {color: #aabbd0;}
     [data-testid="stChatMessage"] {border: 1px solid #263449; border-radius: 12px;}
     .stButton > button {border-radius: 9px; min-height: 42px;}
-    .arena-hero {border: 1px solid #32425b; border-radius: 16px; padding: 24px; background: linear-gradient(110deg,#1c2638,#122039); margin-bottom: 18px;}
+    .arena-hero {border: 1px solid #32425b; border-radius: 16px; padding: 16px 20px; background: linear-gradient(110deg,#1c2638,#122039); margin-bottom: 18px;}
     .arena-kicker {color:#93b9f5; font-size: 12px; font-weight: 700; letter-spacing: .13em; text-transform: uppercase;}
     .arena-hero h1 {font-size: 2.2rem; margin: 8px 0; color:#f0f5ff;}
     .arena-hero p {color:#b6c5da; margin-bottom:0;}

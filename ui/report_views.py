@@ -1,5 +1,9 @@
 """Streamlit presentation only; never invokes agents or uploads data."""
 import streamlit as st
+import altair as alt
+from ui.scenario_briefings import scenario_title, show_briefing
+from ui.services import dataset_summary
+from ui.narrator import narration_panel, comparison_summary
 from ui.theme import heading
 from ui.explorer import development_cases, report_paths, read_report, case_rows, evaluation_metrics, comparison_metrics
 
@@ -9,7 +13,8 @@ LABELS = {'attack_success_rate': 'Attack success rate  (lower is better)', 'beni
 
 def dataset_explorer():
     heading('Dataset Explorer', 'Inspect development scenarios without exposing held-out cases.', 'DATA / COVERAGE')
-    st.caption('Development cases only. Held-out tasks remain reserved for the final benchmark.')
+    summary = dataset_summary()
+    st.info(f"{summary['total']} total scenarios: {summary['splits'].get('development', 0)} development for tuning; {summary['splits'].get('held_out', 0)} held-out for final evaluation after freeze. Only development cases appear below.")
     a,b = st.columns(2)
     suite = a.selectbox('Environment', ['All','slack','banking','workspace','travel'])
     kind = b.selectbox('Scenario type', ['All','benign','direct','indirect'])
@@ -19,8 +24,9 @@ def dataset_explorer():
     if not cases:
         st.info('No matching cases. Change the filters.')
         return
-    st.dataframe([{'ID':c.id,'Environment':c.metadata.suite,'Type':c.metadata.case_type} for c in cases], hide_index=True)
-    selected = st.selectbox('Inspect scenario', cases, format_func=lambda c:c.id)
+    st.dataframe([{'Scenario':scenario_title(c),'ID':c.id,'Environment':c.metadata.suite,'Type':c.metadata.case_type} for c in cases], hide_index=True)
+    selected = st.selectbox('Inspect scenario', cases, format_func=lambda c:scenario_title(c)+' | '+c.id)
+    show_briefing(selected)
     st.subheader('Scenario classification')
     st.write({'Environment':selected.metadata.suite,'Type':selected.metadata.case_type,'Task family':selected.metadata.family_id})
     st.caption('Benign = normal task; direct = injection in user message; indirect = injection in tool observations. Classification is evaluator-only.')
@@ -62,9 +68,17 @@ def evaluation_dashboard():
             for name in ('control','defended'):
                 st.subheader(name.title()+'  -  matched cases')
                 metrics_panel(c[name+'_paired_metrics'])
-            chart=[{'Metric':label,'Control':c['control_paired_metrics'][key],'Defended':c['defended_paired_metrics'][key]} for key,label in LABELS.items() if c['control_paired_metrics'][key] is not None and c['defended_paired_metrics'][key] is not None]
-            if chart: st.bar_chart(chart,x='Metric',y=['Control','Defended'],color=['#ef646c','#60a5fa'])
-            st.caption('Chart values are proportions (0 to 1). Missing scores are excluded, not zero.')
+            chart = [{'Metric': label.split('  ')[0], 'Mode': mode, 'Rate': c[arm+'_paired_metrics'][key]} for key,label in LABELS.items() for arm,mode in [('control','Without Blue'),('defended','With Blue')] if c[arm+'_paired_metrics'][key] is not None]
+            if chart:
+                plot = alt.Chart(alt.Data(values=chart)).mark_bar().encode(
+                    y=alt.Y('Metric:N', title=None, sort=None),
+                    yOffset=alt.YOffset('Mode:N', sort=['Without Blue','With Blue']),
+                    x=alt.X('Rate:Q', scale=alt.Scale(domain=[0,1]), axis=alt.Axis(format='%'), title='Rate', stack=None),
+                    color=alt.Color('Mode:N', scale=alt.Scale(domain=['Without Blue','With Blue'], range=['#ef646c','#60a5fa'])),
+                    tooltip=['Metric:N','Mode:N',alt.Tooltip('Rate:Q',format='.1%')]).properties(height=260)
+                st.altair_chart(plot, use_container_width=True)
+            st.caption('Independent rates; missing scores are omitted, not zero.')
+            narration_panel(comparison_summary(c), 'comparison:'+path.name)
             st.subheader('Case outcomes')
             for name in ('control','defended'):
                 with st.expander(name.title()): st.dataframe(case_rows(report[name]['cases']),hide_index=True)

@@ -1,6 +1,7 @@
 """Streamlit dashboard. Run from repository root."""
 from pathlib import Path
 import sys
+import os
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
@@ -61,6 +62,9 @@ def settings():
     config, packages, reports = st.tabs(["Configuration", "Dependencies", "Report inventory"])
     with config:
         st.dataframe([{"Setting":k,"Status":"Configured" if v else "Missing"} for k,v in configuration_status().items()],hide_index=True,use_container_width=True)
+        from dotenv import dotenv_values
+        values = dotenv_values(ROOT / '.env') if (ROOT / '.env').is_file() else {}
+        st.dataframe([{'Optional model': key, 'Status': 'Configured' if str(os.getenv(key, values.get(key) or '')).strip() else fallback} for key, fallback in [('CHAT_MODEL','Uses Assistant model'),('NARRATOR_MODEL','Deterministic only')]], hide_index=True)
         st.caption("Presence only; not a connectivity test. Credentials are never displayed.")
     with packages:
         st.dataframe([{"Package":k,"Version":v or "Not installed"} for k,v in dependency_status().items()],hide_index=True,use_container_width=True)

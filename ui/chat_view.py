@@ -10,6 +10,7 @@ from chat.session_manager import ChatSessionManager
 from chat.comparison import ComparisonManager
 from ui.event_views import merge_events, render_events
 from ui.theme import heading, actor_title
+from ui.narrator import narration_panel, event_summary
 
 
 KEY = "arena_chat_ui"
@@ -165,7 +166,9 @@ def display_turn(turn, mode):
             with st.expander("Execution activity"):
                 render_events(turn["events"], side)
 
-            if outcome.get("status") == "completed":
+            if outcome.get("status") == "completed" and str(outcome.get("final_text", "")).startswith("Model call limits exceeded:"):
+                st.warning("Execution budget exhausted. Task completion is not established.")
+            elif outcome.get("status") == "completed":
                 st.markdown(
                     outcome.get("final_text") or "(Empty answer)",
                     unsafe_allow_html=False,
@@ -184,6 +187,8 @@ def display_turn(turn, mode):
                     "Start a new chat."
                 )
 
+            if outcome.get("run_id"):
+                narration_panel(event_summary(turn["events"], side, outcome), 'chat:'+outcome['run_id'])
             if outcome.get("event_delivery_failed"):
                 st.warning(
                     "Live event delivery was incomplete; "

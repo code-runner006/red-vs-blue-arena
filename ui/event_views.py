@@ -1,5 +1,6 @@
 """Metadata-only execution timeline. No invented steps or reasoning."""
 import streamlit as st
+from ui.execution_graph import event_graph
 
 
 def merge_events(existing, incoming):
@@ -17,6 +18,7 @@ def render_events(events, mode):
     if not selected:
         st.caption('No activity received yet.')
         return
+    event_graph(selected, mode)
     a,b,c = st.columns(3)
     a.metric('Requests', sum(e.get('kind') == 'tool_requested' for e in selected))
     b.metric('Blue denials', sum(e.get('kind') == 'authorization_decision' and e.get('status') == 'denied' for e in selected) if mode == 'defended' else 'N/A')

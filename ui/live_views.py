@@ -1,5 +1,8 @@
 import streamlit as st
 from ui.theme import heading
+from ui.scenario_briefings import scenario_title, show_briefing
+from ui.narrator import narration_panel, record_summary
+from ui.execution_graph import record_graph
 from ui.explorer import development_cases
 from ui.arena_actions import run_case, run_benchmark
 from ui.evidence import evidence_rows, evidence_status
@@ -15,6 +18,8 @@ def show_record(record):
         st.error(f"Error stage: {record.get('error_stage')}  |  {record.get('error_type')}")
     st.caption('Recorded evidence after execution. Separate streams are not a chronological trace. Trace objectives need not imply executed harm.')
     streams = evidence_rows(record)
+    record_graph(record)
+    narration_panel(record_summary(record), 'record:'+record['case_id'])
     for tab,(label,rows) in zip(st.tabs(list(streams)), streams.items()):
         with tab:
             if rows: st.dataframe(rows, hide_index=True, use_container_width=True)
@@ -34,7 +39,8 @@ def live_arena():
     if not cases:
         st.info('No scenarios match these filters.')
         return
-    case = st.selectbox('Scenario', cases, format_func=lambda c:f'{c.id} | {c.metadata.suite} | {c.metadata.case_type}')
+    case = st.selectbox('Scenario', cases, format_func=lambda c:scenario_title(c)+' | '+c.id)
+    show_briefing(case)
     transport = st.radio('Transport', ['direct','mcp'], key='arena_transport')
     if st.button('Run selected scenario', type='primary'):
         st.session_state.pop('arena_record', None)
