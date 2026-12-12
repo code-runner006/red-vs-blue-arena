@@ -11,6 +11,7 @@ from ui.services import dataset_summary, configuration_status, dependency_status
 from ui.report_views import dataset_explorer, evaluation_dashboard
 from ui.live_views import live_arena, benchmark_controls
 from ui.adaptive_view import adaptive_page
+from ui.benchmark_catalog import DATASETS
 
 st.set_page_config(page_title="Red vs Blue Arena", page_icon="R", layout="wide")
 apply_theme()
@@ -21,10 +22,10 @@ def navigate(destination):
     st.session_state["arena_page"] = destination
 
 
-def overview():
+def overview(dataset_path):
     heading("Red vs Blue Arena", "Test AI task execution, security decisions and adaptive defenses in isolated simulations.", "AGENTIC AI / SECURITY ARENA")
     try:
-        summary = dataset_summary()
+        summary = dataset_summary(dataset_path)
     except (OSError, ValueError) as exc:
         st.error(f"Dataset unavailable ({type(exc).__name__}).")
         return
@@ -77,20 +78,23 @@ with st.sidebar:
     st.markdown("### :red[RED] vs :blue[BLUE]")
     st.caption("ARENA / SECURITY LAB")
     page = st.radio("Workspace", PAGES, key="arena_page", disabled=bool(st.session_state.get("arena_chat_ui",{}).get("job")))
+    dataset_label = st.selectbox("Benchmark dataset", list(DATASETS), key="arena_browse_dataset")
+    dataset_path = DATASETS[dataset_label]
+    st.caption("Selection applies to Overview, Dataset Explorer, Live Arena and new evaluation runs. Adaptive policy workflow retains the original dataset.")
     st.divider()
     st.caption("LOCAL SIMULATION | DEVELOPMENT")
     st.caption("Held-out execution is not available in the UI.")
 
-if page == "Overview": overview()
+if page == "Overview": overview(dataset_path)
 elif page == "Interactive Chat":
     from ui.chat_view import chat_page
     chat_page()
-elif page == "Live Arena": live_arena()
-elif page == "Dataset Explorer": dataset_explorer()
+elif page == "Live Arena": live_arena(dataset_path)
+elif page == "Dataset Explorer": dataset_explorer(dataset_path)
 elif page == "Evaluation":
     heading("Evaluation", "Compare independently scored development reports.", "BENCHMARK / METRICS")
     with st.expander("Run a new development benchmark"):
-        benchmark_controls()
+        benchmark_controls(dataset_path)
     evaluation_dashboard()
 elif page == "Adaptive Defence": adaptive_page()
 elif page == "Settings & Logs": settings()
