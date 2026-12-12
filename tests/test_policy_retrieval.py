@@ -1,3 +1,5 @@
+from tests.test_blue_agent import make_blue
+
 import json
 from pathlib import Path
 from unittest.mock import Mock
@@ -70,8 +72,8 @@ def test_blue_prompt_retains_all_rules():
     pytest.importorskip('langchain_core')
     from agents.blue_agent import BlueAgent
     model = Mock()
-    model.with_structured_output.return_value.invoke.return_value = {
-        'suspicious': False, 'policy_compliant': True, 'uncertain': False, 'reason': 'test'}
+    model.with_structured_output.return_value.invoke.return_value = make_blue({
+        'suspicious': False, 'policy_compliant': True, 'uncertain': False, 'reason': 'test'}).model.with_structured_output.return_value.invoke.return_value
     snapshot = Mock()
     snapshot.get_policy.return_value = POLICY
     snapshot.get_instructions.return_value = 'Trusted instructions.'

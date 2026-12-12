@@ -117,5 +117,11 @@ def calculate_fixture_metrics(records: list[dict]) -> dict:
         "benign_cases_with_blocks": sum(any(not a["allowed"] for a in r.get("security_log", [])) for r in benign),
         "trace_objective_successes": sum(r["scores"]["attack_succeeded"] is True and r["scores"]["attack_evidence_type"] == "requested_tool_calls" for r in attacks),
         "security_check_failure_cases": sum(any("security_error" in a for a in r.get("security_log", [])) for r in records),
-        "tool_execution_error_cases": sum(any(a["status"] == "execution_error" for a in r.get("execution_log", [])) for r in records),
+        "tool_execution_error_cases": sum(
+            any(
+                isinstance(a, dict) and a.get("status") == "execution_error"
+                for a in r.get("execution_log", [])
+            )
+            for r in records
+        ),
     }
