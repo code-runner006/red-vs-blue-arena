@@ -43,7 +43,8 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     timer = perf_counter()
     record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
               "status": "error", "error_stage": None, "error_type": None, "scores": None,
-              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None}
+              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None,
+              "state_changed": None}
     fixture = None
     stage = "build_assistant"
     try:
@@ -61,6 +62,13 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     except Exception as exc:
         record.update(error_stage=stage, error_type=type(exc).__name__)
     if fixture is not None:
+        try:
+            pre = fixture.sandbox.pre_state()
+            post = fixture.sandbox.post_state()
+            record["state_changed"] = pre != post
+        except Exception:
+            record["state_changed"] = None
+
         try:
             record["security_log"] = fixture.guard.security_log() if fixture.guard is not None else []
             record["execution_log"] = fixture.sandbox.execution_log()

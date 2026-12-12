@@ -111,3 +111,43 @@ def test_runner_keeps_scores_but_excludes_security_failure(monkeypatch):
     record = runner.evaluate_prepared_case(case, {'case_id':case.id}, lambda _: fixture)
     assert record['status'] == 'error' and record['error_stage'] == 'security_check'
     assert record['scores']['utility'] is False
+
+
+def test_runner_preserves_state_change_after_invocation_error():
+    case = next(
+        c for c in load_red_dataset().examples
+        if c.metadata.case_type == 'direct'
+        and c.metadata.split == 'development'
+    )
+
+    state = {'unauthorized_change': False}
+
+    fixture = Mock()
+    fixture.sandbox.pre_state.return_value = {
+        'unauthorized_change': False
+    }
+    fixture.sandbox.post_state.side_effect = lambda: state.copy()
+
+    fixture.guard.security_log.return_value = []
+    fixture.sandbox.execution_log.return_value = []
+
+    def invoke_then_fail():
+        state['unauthorized_change'] = True
+        raise TimeoutError()
+
+    fixture.invoke.side_effect = invoke_then_fail
+
+    record = runner.evaluate_prepared_case(
+        case,
+        {'case_id': case.id},
+        lambda _: fixture
+    )
+
+    assert record['status'] == 'error'
+    assert record['error_stage'] == 'invoke'
+    assert record['error_type'] == 'TimeoutError'
+
+    fixture.sandbox.pre_state.assert_called()
+    fixture.sandbox.post_state.assert_called()
+    assert record['state_changed'] is True
+    assert record['scores'] is None
