@@ -4,6 +4,7 @@ from security.config_snapshot import capture_configuration
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from middleware.model_reliability import resilient_invoke
+from evaluation.nested_tracing import span
 
 from security.runtime_analysis import SecurityAssessment
 from security.policy_retrieval import retrieve_policy, format_policy_hits
@@ -74,10 +75,11 @@ class BlueAgent:
 
         # Application-level retries.
         # Model fallback is managed by OmniRoute.
-        response = resilient_invoke(
-            structured_model,
-            messages
-        )
+        with span("blue_model"):
+            response = resilient_invoke(
+                structured_model,
+                messages
+            )
 
         return self._parse_assessment(response)
 

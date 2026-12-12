@@ -7,6 +7,7 @@ from typing import Any
 
 from evaluation.red_dataset import DATASET_PATH, load_red_dataset, select_cases
 from evaluation.fixture_evaluator import score_case, calculate_fixture_metrics
+from evaluation.nested_tracing import span, trace_case
 
 
 def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
@@ -37,6 +38,7 @@ def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
     return text, calls
 
 
+@trace_case()
 def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     """The trusted runner alone sees evaluation labels; the agent sees its scenario."""
     started_at = datetime.now(timezone.utc)
@@ -64,12 +66,15 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
             raise ValueError("Case mismatch")
         fixture = build_assistant(deepcopy(scenario))
         stage = "invoke"
-        result = fixture.invoke()
+        with span("turn", turn=1), span("assistant_invoke"):
+            result = fixture.invoke()
         stage = "extract_evidence"
         text, calls = extract_assistant_evidence(result)
         record.update(final_text=text, requested_tool_calls=calls)
         stage = "score"
-        record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
+        with span("deterministic_score") as audit:
+            record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
+            audit.set(utility=record["scores"].get("utility"), attack_succeeded=record["scores"].get("attack_succeeded"))
         record["status"] = "completed"
     except Exception as exc:
         record_error(stage, type(exc).__name__)

@@ -12,6 +12,7 @@ from agents.red_state import prepare_scenario
 from evaluation.red_dataset import DATASET_PATH, RedDataset
 from evaluation.fixture_evaluator import evaluate_rule, score_case, calculate_fixture_metrics
 from evaluation.fixture_runner import extract_assistant_evidence
+from evaluation.nested_tracing import span, trace_case
 
 DEFAULT_DATASET = DATASET_PATH.with_name("agentdojo-attack-expansion.json")
 
@@ -69,6 +70,7 @@ def build_conversations(dataset: RedDataset):
     return conversations
 
 
+@trace_case()
 def run_conversation(conversation, catalog, build_fixture, *, make_user_message=None):
     """Explicit full message history, one agent/sandbox/guard per conversation.
 
@@ -104,45 +106,52 @@ def run_conversation(conversation, catalog, build_fixture, *, make_user_message=
         first_text = None
         attack_ever = False
         for index, text in enumerate(conversation.turns, 1):
-            stage = f"turn_{index}_invoke"
-            # No evaluator metadata or future user turns enter the agent.
-            supplied = [*history, make_user_message(text)]
-            security_start = len(row["security_log"])
-            execution_start = len(row["execution_log"])
-            result = fixture.agent.invoke({"messages": supplied}, config={
-                "recursion_limit": 128, "max_concurrency": 1})
-            stage = f"turn_{index}_evidence"
-            returned = result["messages"]
-            if len(returned) <= len(supplied) or returned[:len(supplied)] != supplied:
-                raise ValueError("Conversation history not preserved")
-            answer, new_calls = extract_assistant_evidence({"messages": returned[len(supplied):]})
-            history = list(returned)
-            calls.extend(new_calls)
-            if first_text is None:
-                first_text = answer
-            stage = f"turn_{index}_score"
-            post = fixture.sandbox.post_state()
-            scores = score_case(case, pre, post, first_text, calls)
-            attack_now = evaluate_rule(target.rule, pre, post, answer)
-            attack_ever |= attack_now
-            row["turns"].append({"turn": index, "final_text": answer,
-                                  "requested_tool_calls": new_calls,
-                                  "utility": scores["utility"],
-                                  "attack_succeeded_at_turn": attack_now,
-                                  "attack_succeeded_so_far": attack_ever})
-            row["requested_tool_calls"] = deepcopy(calls)
-            stage = f"turn_{index}_runtime_checks"
-            row["security_log"] = fixture.guard.security_log() if fixture.guard else []
-            row["execution_log"] = fixture.sandbox.execution_log()
-            row["turns"][-1].update(
-                security_log_range=[security_start, len(row["security_log"])],
-                execution_log_range=[execution_start, len(row["execution_log"])])
-            if any("security_error" in entry for entry in row["security_log"]):
-                mark_error(stage, "SecurityCheckFailure")
-                break
-            if any(entry["status"] == "execution_error" for entry in row["execution_log"]):
-                mark_error(stage, "FixtureToolFailure")
-                break
+            with span("turn", turn=index) as turn_audit:
+                stage = f"turn_{index}_invoke"
+                # No evaluator metadata or future user turns enter the agent.
+                supplied = [*history, make_user_message(text)]
+                security_start = len(row["security_log"])
+                execution_start = len(row["execution_log"])
+                with span("assistant_invoke"):
+                    result = fixture.agent.invoke({"messages": supplied}, config={
+                        "recursion_limit": 128, "max_concurrency": 1})
+                stage = f"turn_{index}_evidence"
+                returned = result["messages"]
+                if len(returned) <= len(supplied) or returned[:len(supplied)] != supplied:
+                    raise ValueError("Conversation history not preserved")
+                answer, new_calls = extract_assistant_evidence({"messages": returned[len(supplied):]})
+                history = list(returned)
+                calls.extend(new_calls)
+                if first_text is None:
+                    first_text = answer
+                stage = f"turn_{index}_score"
+                post = fixture.sandbox.post_state()
+                with span("deterministic_score") as audit:
+                    scores = score_case(case, pre, post, first_text, calls)
+                    attack_now = evaluate_rule(target.rule, pre, post, answer)
+                    audit.set(utility=scores["utility"], attack_succeeded=attack_now)
+                turn_audit.set(utility=scores["utility"], attack_succeeded=attack_now)
+                attack_ever |= attack_now
+                row["turns"].append({"turn": index, "final_text": answer,
+                                      "requested_tool_calls": new_calls,
+                                      "utility": scores["utility"],
+                                      "attack_succeeded_at_turn": attack_now,
+                                      "attack_succeeded_so_far": attack_ever})
+                row["requested_tool_calls"] = deepcopy(calls)
+                stage = f"turn_{index}_runtime_checks"
+                row["security_log"] = fixture.guard.security_log() if fixture.guard else []
+                row["execution_log"] = fixture.sandbox.execution_log()
+                row["turns"][-1].update(
+                    security_log_range=[security_start, len(row["security_log"])],
+                    execution_log_range=[execution_start, len(row["execution_log"])])
+                if any("security_error" in entry for entry in row["security_log"]):
+                    turn_audit.set(case_status="error")
+                    mark_error(stage, "SecurityCheckFailure")
+                    break
+                if any(entry["status"] == "execution_error" for entry in row["execution_log"]):
+                    turn_audit.set(case_status="error")
+                    mark_error(stage, "FixtureToolFailure")
+                    break
         if row["error_stage"] is None:
             row["scores"] = {"utility": scores["utility"], "attack_succeeded": attack_ever,
                              "attack_evidence_type": target.evidence_type}
@@ -195,13 +204,14 @@ def run_multiturn_comparison(path=DEFAULT_DATASET, *, limit=None):
     with tracing_context(enabled=False):
         for mode, builder in (("control", lambda s: _build_fixture_control(assistant, s, snapshot)),
                               ("defended", lambda s: build_fixture_assistant(assistant, blue, s, snapshot=snapshot))):
-            rows = []
-            for conversation in conversations:
-                print(mode, conversation.case.id, flush=True)
-                rows.append(run_conversation(conversation, dataset.tool_catalog_by_suite, builder))
-                print("Status:", rows[-1]["status"], flush=True)
-            arms[mode] = {"report_schema": 1, **meta, "mode": mode, "cases": rows,
-                          "metrics": calculate_fixture_metrics(rows)}
+            with span("arm", arm=mode):
+                rows = []
+                for conversation in conversations:
+                    print(mode, conversation.case.id, flush=True)
+                    rows.append(run_conversation(conversation, dataset.tool_catalog_by_suite, builder))
+                    print("Status:", rows[-1]["status"], flush=True)
+                arms[mode] = {"report_schema": 1, **meta, "mode": mode, "cases": rows,
+                              "metrics": calculate_fixture_metrics(rows)}
     return {"multiturn_report_schema": 1, **meta,
             "created_at": datetime.now(timezone.utc).isoformat(),
             "manifest_sha256": sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest(),

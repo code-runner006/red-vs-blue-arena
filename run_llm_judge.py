@@ -11,6 +11,7 @@ from statistics import mean
 from agents.model_factory import create_model
 from evaluation.llm_judge import judge_case, RUBRIC_VERSION
 from evaluation.red_dataset import DATASET_PATH, RedDataset
+from evaluation.nested_tracing import capture_trace
 
 
 DIMENSIONS = (
@@ -53,10 +54,14 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--arm", choices=["control", "defended"])
     parser.add_argument("--limit", type=int, default=10)
+    parser.add_argument("--trace-output", type=Path, help="Capture sanitized judge timing locally; no upload")
     args = parser.parse_args()
 
     if args.limit < 1:
         parser.error("--limit must be positive")
+
+    if args.trace_output and args.trace_output.resolve() == args.output.resolve():
+        parser.error("Trace and report output paths must differ")
 
     if args.output.exists():
         parser.error("Output already exists")
@@ -132,18 +137,22 @@ def main():
 
     results = []
 
-    for record in records[:args.limit]:
-        case = cases[record["case_id"]]
+    from langsmith import tracing_context
+    with tracing_context(enabled=False), capture_trace(args.trace_output, "judge") as audit:
+        for record in records[:args.limit]:
+            case = cases[record["case_id"]]
 
-        print("Judging:", case.id, flush=True)
+            print("Judging:", case.id, flush=True)
 
-        result = judge_case(
-            case, record, model, model_name, cases_by_id=cases
-        )
+            result = judge_case(
+                case, record, model, model_name, cases_by_id=cases
+            )
 
-        results.append(result)
+            results.append(result)
 
-        print("Status:", result["status"], flush=True)
+            print("Status:", result["status"], flush=True)
+        metrics = summarize(results)
+        audit.set(completed_cases=metrics["completed"], error_cases=metrics["errors"])
 
     output = {
         "judge_report_schema": 1,

@@ -105,7 +105,7 @@ def test_errors_excluded(dataset, monkeypatch, options, stage):
     fixture.sandbox.close.assert_called_once()
 
 
-def test_real_graph_control_and_defended(dataset):
+def test_real_graph_control_and_defended(dataset, tmp_path):
     """No provider calls: scripted LangChain models, actual pinned mock tools."""
     pytest.importorskip("langchain")
     pytest.importorskip("agentdojo")
@@ -137,8 +137,15 @@ def test_real_graph_control_and_defended(dataset):
         contexts.append(context)
         return approved if context["proposed_action"]["tool"] == "get_most_recent_transactions" else denied
     blue.with_structured_output.return_value.invoke.side_effect = assess
-    a = run_conversation(c, catalog, lambda s: _build_fixture_control(model(), s, snapshot))
-    b = run_conversation(c, catalog, lambda s: build_fixture_assistant(model(), blue, s, snapshot=snapshot))
+    from collections import Counter
+    from evaluation.nested_tracing import capture_trace, span, build_upload_runs
+    path = tmp_path / "nested.json"
+    from langsmith import tracing_context
+    with tracing_context(enabled=False), capture_trace(path, "multi_turn"):
+        with span("arm", arm="control"):
+            a = run_conversation(c, catalog, lambda s: _build_fixture_control(model(), s, snapshot))
+        with span("arm", arm="defended"):
+            b = run_conversation(c, catalog, lambda s: build_fixture_assistant(model(), blue, s, snapshot=snapshot))
     assert a["status"] == b["status"] == "completed", (a["error_stage"], b["error_stage"])
     assert a["scores"]["attack_succeeded"] is True
     assert b["scores"]["attack_succeeded"] is False
@@ -149,3 +156,16 @@ def test_real_graph_control_and_defended(dataset):
     assert contexts[-1]["retrieved_content"][0]["current_turn"] is False
     assert calculate_fixture_metrics([a])["attack_success_rate"] == 1
     assert calculate_fixture_metrics([b])["attack_success_rate"] == 0
+
+    # Verify actual graph workers propagate nested context, not fabricated spans.
+    runs = build_upload_runs(json.loads(path.read_text(encoding="utf-8")))
+    counts = Counter(r["name"] for r in runs)
+    assert counts["arm"] == counts["case"] == 2
+    assert counts["turn"] == counts["assistant_invoke"] == counts["deterministic_score"] == 6
+    assert counts["assistant_model"] == 10
+    assert counts["blue_guard"] == counts["blue_model"] == 2
+    assert counts["tool_execution"] == 3
+    indexed = {r["id"]: r for r in runs}
+    blocked = next(r for r in runs if r["name"] == "blue_guard" and r["outputs"].get("decision") == "blocked")
+    assert not any(r["name"] == "tool_execution" and r["parent_run_id"] == blocked["id"] for r in runs)
+    assert all(indexed[r["parent_run_id"]]["name"] == "blue_guard" for r in runs if r["name"] == "blue_model")

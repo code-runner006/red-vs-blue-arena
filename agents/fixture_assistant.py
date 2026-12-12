@@ -15,6 +15,7 @@ from security.config_snapshot import SecurityConfigSnapshot, capture_configurati
 from middleware.fixture_security_middleware import FixtureGuard, create_fixture_middleware
 from tools.agentdojo_sandbox import FixtureSandbox
 from tools.langchain_adapter import build_fixture_tools
+from evaluation.nested_tracing import span, trace_active
 
 FIXTURE_POLICY = (
     "Use only the simulated tools bound to the current scenario. "
@@ -90,12 +91,21 @@ def _build_session(
 ) -> FixtureAssistant:
 
     from langchain.agents import create_agent
+    from langchain.agents.middleware import wrap_model_call
 
     middleware = [
     *build_model_middleware(),
     *build_assistant_reliability(),
     create_fixture_execution_protection(sandbox),
     ]
+
+    if trace_active():
+        @wrap_model_call
+        def trace_assistant_model(request, handler):
+            # Logical model call (includes any internal retry); never log messages.
+            with span("assistant_model"):
+                return handler(request)
+        middleware.insert(0, trace_assistant_model)
 
     if guard is not None:
         middleware.append(

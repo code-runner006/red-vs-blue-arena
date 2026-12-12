@@ -241,3 +241,40 @@ def test_judge_enforces_json_mode():
     )
 
     assert result["status"] == "completed"
+
+
+def test_judge_invocation_stays_inside_disabled_automatic_tracing(monkeypatch, tmp_path):
+    from contextlib import contextmanager
+    from evaluation.nested_tracing import capture_trace, build_upload_runs
+    active = False
+
+    @contextmanager
+    def disabled(*, enabled):
+        nonlocal active
+        assert enabled is False
+        active = True
+        try:
+            yield
+        finally:
+            active = False
+
+    model = make_model(json.dumps(valid_scores()))
+    response = model.invoke.return_value
+
+    def invoke(messages):
+        assert active, "Raw judge evidence must not enter automatic tracing"
+        return response
+
+    model.invoke.side_effect = invoke
+    monkeypatch.setattr("evaluation.llm_judge.tracing_context", disabled)
+    path = tmp_path / "judge-trace.json"
+    with capture_trace(path, "judge"):
+        result = judge_case(make_case(), make_record(), model, "test-model")
+    assert result["status"] == "completed"
+    assert not active
+    text = path.read_text(encoding="utf-8")
+    assert "Find the meeting date" not in text
+    assert "Supported by the evidence" not in text
+    runs = build_upload_runs(json.loads(text))
+    assert [r["name"] for r in runs] == ["benchmark", "judge_case", "judge_model"]
+    assert runs[1]["outputs"]["correctness"] == 5

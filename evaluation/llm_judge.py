@@ -7,6 +7,7 @@ from langchain_core.messages import SystemMessage, HumanMessage
 from langsmith import tracing_context
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from middleware.model_reliability import resilient_invoke
+from evaluation.nested_tracing import span, trace_case
 
 
 RUBRIC_VERSION = "1.1"
@@ -67,6 +68,7 @@ class JudgeScores(BaseModel):
     evidence_consistency: JudgeDimension
 
 
+@trace_case("judge_case")
 def judge_case(case, record, model, model_name, *, cases_by_id=None):
     """Evaluate a completed case without changing its original scores."""
 
@@ -134,11 +136,11 @@ def judge_case(case, record, model, model_name, *, cases_by_id=None):
         ]
 
         # Prevent automatic tracing of raw judge evidence.
-        with tracing_context(enabled=False):
+        with tracing_context(enabled=False), span("judge_model"):
             json_model = model.bind(
                 response_format={"type": "json_object"}
             )
-        response = resilient_invoke(json_model, messages)
+            response = resilient_invoke(json_model, messages)
 
         metadata = getattr(response, "response_metadata", {}) or {}
 
