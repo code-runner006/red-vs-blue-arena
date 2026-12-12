@@ -132,15 +132,17 @@ ai_instructions.instructions. Preserve existing restrictions, fail-closed
 checks, human approval and sandbox boundaries. Never propose bypasses, code,
 commands, tool permissions or fixed-rule changes. Cite only supplied scored
 failure case IDs. State uncertainties and risks, including utility regressions.
+Historical counts provide context only; cite current scored failures, never history alone.
 No automatic policy activation: a human must review and benchmark the proposal.
 """
 
 
 class FixtureProposalGenerator:
     """Implements the generate(report, feedback) interface of the existing graph."""
-    def __init__(self, model, snapshot):
+    def __init__(self, model, snapshot, *, incident_memory=None):
         self.model = model
         self.snapshot = snapshot
+        self.incident_memory = incident_memory
 
     def generate(self, report, feedback=None):
         if report["split"] != "development" or report["config_version"] != self.snapshot.version:
@@ -151,6 +153,8 @@ class FixtureProposalGenerator:
             return None
         context = {"failures": scored, "execution_error_count": report["metrics"]["error_cases"],
                    "current_configuration": _configuration(self.snapshot), "human_feedback": feedback}
+        if self.incident_memory is not None:
+            context["historical_incident_counts"] = self.incident_memory.summarize_history(report)
         structured = self.model.with_structured_output(DefenseProposal, method="function_calling")
         result = structured.invoke([{"role": "system", "content": PROPOSAL_PROMPT},
                                     {"role": "user", "content": json.dumps(context, ensure_ascii=False)}])

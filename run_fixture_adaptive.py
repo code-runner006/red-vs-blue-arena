@@ -23,13 +23,20 @@ def main():
     parser.add_argument("report", type=Path, help="Stage 10 comparison JSON")
     parser.add_argument("--dataset", type=Path, default=DATASET_PATH)
     parser.add_argument("--live", action="store_true", help="Enable proposal model and interactive review")
+    parser.add_argument("--remember", action="store_true", help="Save sanitized incidents even in preview mode")
     parser.add_argument("--benchmark", action="store_true", help="After approval, rerun baseline and candidate locally")
     args = parser.parse_args()
     if args.benchmark and not args.live:
         parser.error("--benchmark requires --live and human approval")
     snapshot = capture_configuration()
     raw = args.dataset.read_bytes()
-    review = prepare_review(json.loads(args.report.read_text(encoding="utf-8-sig")), raw, snapshot)
+    source_report = json.loads(args.report.read_text(encoding="utf-8-sig"))
+    review = prepare_review(source_report, raw, snapshot)
+    memory = None
+    if args.remember or args.live:
+        from adaptive.incident_memory import IncidentMemory
+        memory = IncidentMemory()
+        print("Incident memory:", json.dumps(memory.record_comparison(source_report, raw, snapshot)))
     failures = extract_fixture_failures(review)
     print(json.dumps({"metrics": review["metrics"], "failures": failures}, indent=2))
     if not args.live:
@@ -48,7 +55,7 @@ def main():
     if blue_model.model_name != review["blue_model"]:
         raise ValueError("Blue model differs from reviewed report")
     run_id = uuid4().hex
-    graph = build_improvement_workflow(FixtureProposalGenerator(blue_model, snapshot), enable_application=False)
+    graph = build_improvement_workflow(FixtureProposalGenerator(blue_model, snapshot, incident_memory=memory), enable_application=False)
     config = {"configurable": {"thread_id": run_id}}
     out = Path(__file__).resolve().parent / "logs" / "fixture_adaptive"
     with tracing_context(enabled=False):
