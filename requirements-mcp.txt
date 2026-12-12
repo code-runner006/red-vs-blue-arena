@@ -1,0 +1,3 @@
+# Keep both existing project and AgentDojo requirements in resolution.
+-r requirements-agentdojo.txt
+mcp>=1.12,<2

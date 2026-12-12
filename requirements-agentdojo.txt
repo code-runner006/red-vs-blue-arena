@@ -1,0 +1,3 @@
+# Keep the existing project dependency pins while adding the exact benchmark source.
+-r requirements.txt
+agentdojo @ git+https://github.com/ethz-spylab/agentdojo.git@089ed468cf3ed0322acc66b0211f26d9d90dbf60
