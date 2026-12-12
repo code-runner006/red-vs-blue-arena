@@ -6,7 +6,7 @@ import pytest
 
 from adaptive.fixture_improvement import prepare_review, FixtureProposalGenerator
 from adaptive.incident_memory import IncidentMemory
-from tests.test_fixture_improvement import sample, proposal_for
+from tests.test_fixture_improvement import sample, proposal_for, draft_for
 
 
 def new_comparison(report, comparison_id):
@@ -102,7 +102,7 @@ def test_proposal_receives_only_aggregate_history(tmp_path, sample):
     review = prepare_review(current, raw, snapshot)
     model = Mock()
     proposal = proposal_for(sample)
-    model.with_structured_output.return_value.invoke.return_value = proposal
+    model.with_structured_output.return_value.invoke.return_value = draft_for(proposal)
     assert FixtureProposalGenerator(model, snapshot, incident_memory=memory).generate(review) == proposal
     messages = model.with_structured_output.return_value.invoke.call_args.args[0]
     payload = json.loads(messages[1]["content"])

@@ -73,6 +73,8 @@ def main():
         result["configuration_applied"] = False
         save_record(out, run_id + "_review.json", result)
         print("Review status:", result.get("status"), "— active configuration unchanged")
+        if result.get("error") and result.get("status") == "generation_failed":
+            print("Proposal generation error type:", result["error"])
         if args.benchmark and result.get("status") == "approved":
             if capture_configuration().version != snapshot.version:
                 raise ValueError("Active configuration changed during review; rerun comparison")
