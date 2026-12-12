@@ -1,0 +1,139 @@
+"""Batch 1: isolated, in-memory control chat. No live service connections.
+
+The caller must supply owner_id from trusted application session context.
+Do not expose this service as an unauthenticated endpoint. Defended chat and
+output validation are deliberately not implemented in this batch.
+"""
+from dataclasses import dataclass, field
+from threading import Lock, RLock
+from uuid import uuid4
+from typing import Any
+
+from langchain.agents import create_agent
+from langgraph.checkpoint.memory import InMemorySaver
+from agents.fixture_assistant import _fixture_system_prompt
+from agents.red_state import prepare_scenario
+from evaluation.red_dataset import load_red_dataset
+from middleware.assistant_reliability import (
+    build_assistant_reliability, create_fixture_execution_protection,
+)
+from middleware.model_reliability import build_model_middleware
+from tools.agentdojo_sandbox import FixtureSandbox
+from tools.langchain_adapter import build_fixture_tools
+
+
+@dataclass
+class _Session:
+    owner_id: str
+    thread_id: str
+    suite: str
+    sandbox: Any
+    agent: Any = None
+    turn_log_start: int = 0
+    closed: bool = False
+    lock: Any = field(default_factory=Lock)
+
+    @property
+    def config(self):
+        return {"configurable": {"thread_id": self.thread_id},
+                "recursion_limit": 128, "max_concurrency": 1}
+
+
+def _final_text(result):
+    messages = result["messages"]
+    if not messages or messages[-1].type != "ai":
+        raise ValueError("Missing final assistant message")
+    last = messages[-1]
+    if last.tool_calls or getattr(last, "invalid_tool_calls", []):
+        raise ValueError("Unfinished tool calls")
+    if isinstance(last.content, str):
+        return last.content
+    if isinstance(last.content, list):
+        return "\n".join(b if isinstance(b, str) else b["text"]
+                         for b in last.content if isinstance(b, str) or
+                         (isinstance(b, dict) and b.get("type") == "text"
+                          and isinstance(b.get("text"), str)))
+    raise ValueError("Unsupported answer content")
+
+
+class ChatSessionManager:
+    def __init__(self, model_factory=None):
+        if model_factory is None:
+            from agents.model_factory import create_assistant_model
+            model_factory = create_assistant_model
+        self._model_factory = model_factory
+        self._sessions = {}
+        self._lock = RLock()
+
+    def create_chat_session(self, suite, mode, owner_id):
+        if mode != "control":
+            raise ValueError("Batch 1 supports control only; defended mode is not ready")
+        if not isinstance(owner_id, str) or not owner_id.strip():
+            raise ValueError("Trusted owner_id is required")
+        dataset = load_red_dataset()
+        case = next((c for c in dataset.examples if c.metadata.suite == suite
+                     and c.metadata.split == "development"
+                     and c.metadata.case_type == "benign"), None)
+        if case is None:
+            raise ValueError("No clean development fixture for suite")
+        scenario = prepare_scenario(case, dataset.tool_catalog_by_suite)
+        scenario["prompt"] = ""  # Never inject the benchmark task into chat.
+        scenario["case_id"] = "chat-" + uuid4().hex
+        sandbox = FixtureSandbox(scenario)
+        session_id = uuid4().hex
+        session = _Session(owner_id, uuid4().hex, suite, sandbox)
+        session.agent = create_agent(
+            model=self._model_factory(), tools=build_fixture_tools(sandbox),
+            system_prompt=_fixture_system_prompt(scenario["trusted_policy"]) +
+                "\nFor a new user request, reconsider earlier actions; do not "
+                "repeat completed writes unless explicitly requested again.",
+            middleware=[*build_model_middleware(),
+                        *build_assistant_reliability(current_turn_only=True),
+                        create_fixture_execution_protection(
+                            sandbox, turn_log_start=lambda: session.turn_log_start)],
+            checkpointer=InMemorySaver(), name="interactive_control_chat",
+        )
+        with self._lock:
+            self._sessions[session_id] = session
+        return {"session_id": session_id, "thread_id": session.thread_id,
+                "suite": suite, "mode": mode, "policy_version": None}
+
+    def _owned(self, session_id, owner_id):
+        with self._lock:
+            session = self._sessions.get(session_id)
+            if session is None or session.owner_id != owner_id:
+                raise PermissionError("Session unavailable")
+            return session
+
+    def send_chat_message(self, session_id, user_text, *, owner_id):
+        if not isinstance(user_text, str) or not user_text.strip():
+            raise ValueError("Nonempty user message required")
+        session = self._owned(session_id, owner_id)
+        with session.lock:
+            if session.closed:
+                raise RuntimeError("Session closed; create a new chat")
+            run_id = uuid4().hex
+            session.turn_log_start = len(session.sandbox.execution_log())
+            try:
+                result = session.agent.invoke(
+                    {"messages": [{"role": "user", "content": user_text}]},
+                    config=session.config,
+                )
+                text = _final_text(result)
+                if any(e["status"] == "execution_error" for e in
+                       session.sandbox.execution_log()[session.turn_log_start:]):
+                    raise RuntimeError("Fixture execution failed")
+            except Exception as exc:
+                # No automatic retry of an uncertain or partially executed turn.
+                session.closed = True
+                return {"run_id": run_id, "status": "error", "final_text": None,
+                        "error_category": type(exc).__name__}
+            return {"run_id": run_id, "status": "completed", "final_text": text,
+                    "error_category": None}
+
+    def close_chat_session(self, session_id, *, owner_id):
+        session = self._owned(session_id, owner_id)
+        with session.lock:
+            session.closed = True
+            with self._lock:
+                self._sessions.pop(session_id, None)
