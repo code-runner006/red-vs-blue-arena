@@ -21,11 +21,11 @@ class ComparisonManager:
         self._pairs = {}
         self._lock = RLock()
 
-    def create_comparison(self, suite, owner_id):
-        control = self._chat.create_chat_session(suite, 'control', owner_id)
+    def create_comparison(self, suite, owner_id, *, transport="direct"):
+        control = self._chat.create_chat_session(suite, 'control', owner_id, transport=transport)
         defended = None
         try:
-            defended = self._chat.create_chat_session(suite, 'defended', owner_id)
+            defended = self._chat.create_chat_session(suite, 'defended', owner_id, transport=transport)
             a = self._chat._owned(control['session_id'], owner_id)
             b = self._chat._owned(defended['session_id'], owner_id)
             if a.sandbox.pre_state() != b.sandbox.pre_state():
@@ -33,9 +33,11 @@ class ComparisonManager:
             if a.sandbox is b.sandbox or a.thread_id == b.thread_id:
                 raise RuntimeError('Comparison sessions are not independent')
         except Exception:
-            if defended is not None:
-                self._chat.close_chat_session(defended['session_id'], owner_id=owner_id)
-            self._chat.close_chat_session(control['session_id'], owner_id=owner_id)
+            try:
+                if defended is not None:
+                    self._chat.close_chat_session(defended['session_id'], owner_id=owner_id)
+            finally:
+                self._chat.close_chat_session(control['session_id'], owner_id=owner_id)
             raise
         comparison_id = uuid4().hex
         with self._lock:
@@ -70,6 +72,13 @@ class ComparisonManager:
             # Never continue a pair with uncertain or divergent turn completion.
             if completed != 2:
                 pair.closed = True
+                for mode in ("control", "defended"):
+                    side = self._chat._owned(getattr(pair, mode), owner_id)
+                    with side.lock:
+                        try:
+                            self._chat._release(side)
+                        except Exception:
+                            results[mode]["cleanup_error"] = True
             return {'comparison_id': comparison_id, 'comparison_run_id': uuid4().hex,
                     'status': status, **results}
 
@@ -77,7 +86,16 @@ class ComparisonManager:
         pair = self._owned(comparison_id, owner_id)
         with pair.lock:
             pair.closed = True
+            errors = []
             for session_id in (pair.control, pair.defended):
-                self._chat.close_chat_session(session_id, owner_id=owner_id)
+                try:
+                    self._chat.close_chat_session(session_id, owner_id=owner_id)
+                except PermissionError:
+                    # A previous cleanup attempt may already have removed this side.
+                    continue
+                except Exception as exc:
+                    errors.append(exc)
+            if errors:
+                raise RuntimeError('Comparison cleanup failed') from errors[0]
             with self._lock:
                 self._pairs.pop(comparison_id, None)

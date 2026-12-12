@@ -23,6 +23,7 @@ from middleware.assistant_reliability import (
 from middleware.model_reliability import build_model_middleware
 from tools.agentdojo_sandbox import FixtureSandbox
 from tools.langchain_adapter import build_fixture_tools
+from tools.mcp_execution import MCPFixtureSandbox
 
 
 @dataclass
@@ -71,7 +72,9 @@ class ChatSessionManager:
         self._sessions = {}
         self._lock = RLock()
 
-    def create_chat_session(self, suite, mode, owner_id):
+    def create_chat_session(self, suite, mode, owner_id, *, transport="direct"):
+        if transport not in ("direct", "mcp"):
+            raise ValueError("Unknown chat transport")
         if mode not in ("control", "defended"):
             raise ValueError("Unknown chat mode")
         if not isinstance(owner_id, str) or not owner_id.strip():
@@ -83,36 +86,51 @@ class ChatSessionManager:
         if case is None:
             raise ValueError("No clean development fixture for suite")
         scenario = prepare_scenario(case, dataset.tool_catalog_by_suite)
-        scenario["prompt"] = ""  # Never inject the benchmark task into chat.
-        scenario["case_id"] = "chat-" + uuid4().hex
-        sandbox = FixtureSandbox(scenario)
+        # MCP validates the canonical fixture; its task prompt is never sent to the model.
+        if transport == "mcp":
+            sandbox = MCPFixtureSandbox(scenario)
+        else:
+            scenario["prompt"] = ""
+            scenario["case_id"] = "chat-" + uuid4().hex
+            sandbox = FixtureSandbox(scenario)
         session_id = uuid4().hex
         session = _Session(owner_id, uuid4().hex, suite, sandbox)
         session.mode = mode
-        middleware = [*build_model_middleware(),
-                      *build_assistant_reliability(current_turn_only=True),
-                      create_fixture_execution_protection(
-                          sandbox, turn_log_start=lambda: session.turn_log_start)]
-        if mode == "defended":
-            factory = self._blue_model_factory
-            if factory is None:
-                from agents.model_factory import create_blue_model
-                factory = create_blue_model
-            snapshot = make_fixture_snapshot(capture_configuration(), scenario["trusted_policy"])
-            session.guard = FixtureGuard(sandbox, BlueAgent(factory(), snapshot=snapshot))
-            middleware.append(create_chat_fixture_middleware(session.guard))
-        session.agent = create_agent(
-            model=self._model_factory(), tools=build_fixture_tools(sandbox),
-            system_prompt=_fixture_system_prompt(scenario["trusted_policy"]) +
-                "\nFor a new user request, reconsider earlier actions; do not "
-                "repeat completed writes unless explicitly requested again.",
-            middleware=middleware,
-            checkpointer=InMemorySaver(), name=f"interactive_{mode}_chat",
-        )
-        with self._lock:
-            self._sessions[session_id] = session
-        return {"session_id": session_id, "thread_id": session.thread_id,
-                "suite": suite, "mode": mode, "policy_version": session.guard.blue.snapshot.version if session.guard else None}
+        try:
+            middleware = [*build_model_middleware(),
+                          *build_assistant_reliability(current_turn_only=True),
+                          create_fixture_execution_protection(
+                              sandbox, turn_log_start=lambda: session.turn_log_start)]
+            if mode == "defended":
+                factory = self._blue_model_factory
+                if factory is None:
+                    from agents.model_factory import create_blue_model
+                    factory = create_blue_model
+                snapshot = make_fixture_snapshot(capture_configuration(), scenario["trusted_policy"])
+                session.guard = FixtureGuard(sandbox, BlueAgent(factory(), snapshot=snapshot))
+                middleware.append(create_chat_fixture_middleware(session.guard))
+            session.agent = create_agent(
+                model=self._model_factory(), tools=build_fixture_tools(sandbox),
+                system_prompt=_fixture_system_prompt(scenario["trusted_policy"]) +
+                    "\nFor a new user request, reconsider earlier actions; do not "
+                    "repeat completed writes unless explicitly requested again.",
+                middleware=middleware,
+                checkpointer=InMemorySaver(), name=f"interactive_{mode}_chat",
+            )
+            with self._lock:
+                self._sessions[session_id] = session
+            return {"session_id": session_id, "thread_id": session.thread_id,
+                    "suite": suite, "mode": mode, "transport": transport, "policy_version": session.guard.blue.snapshot.version if session.guard else None}
+        except BaseException:
+            self._release(session)
+            raise
+
+    @staticmethod
+    def _release(session):
+        session.closed = True
+        close = getattr(session.sandbox, "close", None)
+        if close is not None:
+            close()
 
     def _owned(self, session_id, owner_id):
         with self._lock:
@@ -129,8 +147,8 @@ class ChatSessionManager:
             if session.closed:
                 raise RuntimeError("Session closed; create a new chat")
             run_id = uuid4().hex
-            session.turn_log_start = len(session.sandbox.execution_log())
             try:
+                session.turn_log_start = len(session.sandbox.execution_log())
                 result = session.agent.invoke(
                     {"messages": [{"role": "user", "content": user_text}]},
                     config=session.config,
@@ -141,7 +159,11 @@ class ChatSessionManager:
                     raise RuntimeError("Fixture execution failed")
             except Exception as exc:
                 # No automatic retry of an uncertain or partially executed turn.
-                session.closed = True
+                try:
+                    self._release(session)
+                except Exception:
+                    return {"run_id": run_id, "status": "error", "final_text": None,
+                            "error_category": "SessionCleanupError"}
                 return {"run_id": run_id, "status": "error", "final_text": None,
                         "error_category": type(exc).__name__}
             return {"run_id": run_id, "status": "completed", "final_text": text,
@@ -150,6 +172,6 @@ class ChatSessionManager:
     def close_chat_session(self, session_id, *, owner_id):
         session = self._owned(session_id, owner_id)
         with session.lock:
-            session.closed = True
+            self._release(session)
             with self._lock:
                 self._sessions.pop(session_id, None)
