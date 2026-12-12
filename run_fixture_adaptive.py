@@ -25,13 +25,18 @@ def main():
     parser.add_argument("--live", action="store_true", help="Enable proposal model and interactive review")
     parser.add_argument("--remember", action="store_true", help="Save sanitized incidents even in preview mode")
     parser.add_argument("--benchmark", action="store_true", help="After approval, rerun baseline and candidate locally")
+    parser.add_argument("--activate", action="store_true", help="Offer final activation only after successful full development benchmark")
     args = parser.parse_args()
     if args.benchmark and not args.live:
         parser.error("--benchmark requires --live and human approval")
+    if args.activate and not (args.live and args.benchmark):
+        parser.error("--activate requires --live and --benchmark")
     snapshot = capture_configuration()
     raw = args.dataset.read_bytes()
     source_report = json.loads(args.report.read_text(encoding="utf-8-sig"))
     review = prepare_review(source_report, raw, snapshot)
+    if args.activate and (review["suite"] is not None or raw != DATASET_PATH.read_bytes()):
+        parser.error("--activate requires an all-suite comparison of the bundled dataset")
     memory = None
     if args.remember or args.live:
         from adaptive.incident_memory import IncidentMemory
@@ -78,6 +83,23 @@ def main():
                 create_assistant_model(), blue_model)
             save_record(out, run_id + "_benchmark.json", report)
             print(json.dumps(report["comparison"], indent=2))
+            if args.activate:
+                from adaptive.persistent_defense import validate_candidate, approve_candidate, FinalApproval
+                proposal = DefenseProposal.model_validate(result["proposal"])
+                first = ApprovalDecision.model_validate(result["approval"])
+                gate = validate_candidate(review, raw, snapshot, proposal, first, report)
+                print("Final activation gate:", json.dumps(gate, indent=2))
+                if not gate["accepted"]:
+                    print("Candidate rejected; active policy unchanged.")
+                    return
+                print("Candidate change:", proposal.proposed_change.model_dump_json(indent=2))
+                if input("Permanently activate this exact validated policy? (y/N): ").strip().lower() != "y":
+                    print("Final approval declined; active policy unchanged.")
+                    return
+                reviewer = input("Local reviewer name: ").strip()
+                final = FinalApproval(activation_id=gate["activation_id"], approved=True, reviewer=reviewer)
+                active = approve_candidate(review, raw, snapshot, proposal, first, report, final)
+                print("Active policy version:", active.version)
     if result.get("status") not in {"approved", "no_failures"}:
         raise SystemExit(1)
 
