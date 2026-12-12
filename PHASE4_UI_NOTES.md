@@ -1,0 +1,8 @@
+# Phase 4: local adaptive operator UI
+Replace only ui/adaptive_actions.py and ui/adaptive_view.py; add tests/test_ui_phase4.py. No new dependencies. Keep localhost binding. Reviewer identity is asserted, not authenticated. No arbitrary benchmark upload or agent-facing mutation tools. The benchmark used for activation is retained in the current server session, not loaded from a saved candidate JSON. Source comparison reports must be trusted local reports. The backend validates all-suite development coverage and exact final approval. Existing sessions retain pinned policies. Do not delete a registry on base mismatch. A rejected candidate is a valid outcome.
+
+## Smoke tests
+1. Open Adaptive Defence. Initialize memory or record a fresh local comparison. Record twice; no duplicates. Inspect incident filter.
+2. Review a fresh Slack comparison. Generate proposal if scored failures exist, reject it, verify benchmark unavailable. Approve a proposal for benchmark; inspect results. Verify no activation on suite-only report.
+3. Generate a fresh all-suite paired comparison in Evaluation. Use it to generate and benchmark a candidate. Verify failed gate blocks activation. If gate passes, inspect exact ID and candidate version; explicitly approve with reviewer name only if appropriate. Verify registry and history, reset chat to capture new policy. If a prior version exists, explicitly confirm rollback and verify history. Do not fabricate a passing candidate.
+4. Run pytest; previous total 439, including one intermittent MCP failure that passed on rerun. Two new unit tests cover rollback target selection only; existing backend tests cover activation and persistence. Live integration and Streamlit rendering require local verification.
