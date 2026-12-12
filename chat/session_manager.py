@@ -69,8 +69,9 @@ def _final_text(result):
 class ChatSessionManager:
     def __init__(self, model_factory=None, *, blue_model_factory=None):
         if model_factory is None:
-            from agents.model_factory import create_assistant_model
-            model_factory = create_assistant_model
+            from agents.model_factory import create_chat_model
+            model_factory = create_chat_model
+
         self._model_factory = model_factory
         self._blue_model_factory = blue_model_factory
         self._sessions = {}

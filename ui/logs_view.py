@@ -5,7 +5,8 @@ from ui.live_views import show_record
 
 def logs_page():
     st.subheader('Recorded execution evidence')
-    st.markdown('[Open LangSmith](https://smith.langchain.com/) — uploads remain explicit via the existing CLI.')
+    st.caption('Select a local development report and inspect its recorded streams.')
+    st.markdown('[Open LangSmith](https://smith.langchain.com/)  -  uploads remain explicit via the existing CLI.')
     kind = st.radio('Report category',['Evaluation','Comparison'],key='logs_kind')
     paths = report_paths(kind)
     if not paths:
