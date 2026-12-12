@@ -25,10 +25,10 @@ def choose_case(case_id, path=DATASET_PATH):
     raise ValueError('Unknown development case')
 
 
-def run_case(case_id, transport='direct'):
+def run_case(case_id, transport='direct', *, dataset_path=DATASET_PATH):
     if transport not in ('direct','mcp'):
         raise ValueError('Unsupported transport')
-    dataset, case = choose_case(case_id)
+    dataset, case = choose_case(case_id, dataset_path)
     from agents.red_state import prepare_scenario
     from agents.fixture_assistant import build_fixture_assistant
     from agents.model_factory import create_assistant_model, create_blue_model
@@ -42,7 +42,7 @@ def run_case(case_id, transport='direct'):
         return evaluate_prepared_case(case, scenario, lambda s: build_fixture_assistant(model, blue, s, snapshot=snapshot, transport=transport))
 
 
-def run_benchmark(suite=None, transport='direct', comparison=False):
+def run_benchmark(suite=None, transport='direct', comparison=False, *, dataset_path=DATASET_PATH):
     if suite not in (None,'slack','banking','workspace','travel') or transport not in ('direct','mcp'):
         raise ValueError('Invalid selection')
     if comparison and transport != 'direct':
@@ -51,8 +51,8 @@ def run_benchmark(suite=None, transport='direct', comparison=False):
     with tracing_context(enabled=False):
         if comparison:
             from evaluation.fixture_comparison import run_fixture_comparison
-            report = run_fixture_comparison(DATASET_PATH, suite=suite)
+            report = run_fixture_comparison(dataset_path, suite=suite)
         else:
             from evaluation.fixture_runner import run_fixture_evaluation
-            report = run_fixture_evaluation(DATASET_PATH, split='development', suite=suite, transport=transport)
+            report = run_fixture_evaluation(dataset_path, split='development', suite=suite, transport=transport)
     return save_report(report, 'comparison' if comparison else 'evaluation')

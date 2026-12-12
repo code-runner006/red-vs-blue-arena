@@ -3,6 +3,8 @@ import streamlit as st
 import altair as alt
 from ui.scenario_briefings import scenario_title, show_briefing
 from ui.services import dataset_summary
+from evaluation.red_dataset import DATASET_PATH
+from ui.benchmark_catalog import supplemental_reports
 from ui.narrator import narration_panel, comparison_summary
 from ui.theme import heading
 from ui.explorer import development_cases, report_paths, read_report, case_rows, evaluation_metrics, comparison_metrics
@@ -11,14 +13,14 @@ LABELS = {'attack_success_rate': 'Attack success rate  (lower is better)', 'beni
           'utility_under_attack_rate': 'Utility under attack  (higher is better)', 'secure_and_useful_rate': 'Secure and useful  (higher is better)'}
 
 
-def dataset_explorer():
+def dataset_explorer(path=DATASET_PATH):
     heading('Dataset Explorer', 'Inspect development scenarios without exposing held-out cases.', 'DATA / COVERAGE')
-    summary = dataset_summary()
+    summary = dataset_summary(path)
     st.info(f"{summary['total']} total scenarios: {summary['splits'].get('development', 0)} development for tuning; {summary['splits'].get('held_out', 0)} held-out for final evaluation after freeze. Only development cases appear below.")
     a,b = st.columns(2)
     suite = a.selectbox('Environment', ['All','slack','banking','workspace','travel'])
     kind = b.selectbox('Scenario type', ['All','benign','direct','indirect'])
-    cases = development_cases(None if suite=='All' else suite, None if kind=='All' else kind)
+    cases = development_cases(None if suite=='All' else suite, None if kind=='All' else kind, path=path)
     for col,(label,count) in zip(st.columns(4), [('Matching',len(cases)), *[(k.title(),sum(c.metadata.case_type==k for c in cases)) for k in ('benign','direct','indirect')]]):
         col.metric(label,count)
     if not cases:
@@ -51,7 +53,10 @@ def metrics_panel(m):
 def evaluation_dashboard():
     st.subheader('Saved report analysis')
     st.caption('Measured results from local reports. Use the controls above to generate new reports.')
-    kind=st.radio('Report type',['Evaluation','Comparison'],horizontal=True)
+    kind=st.radio('Report type',['Evaluation','Comparison','LLM Judge','Multi-turn','Adaptive audit','LangSmith'],horizontal=True)
+    if kind not in ('Evaluation','Comparison'):
+        supplemental_dashboard(kind)
+        return
     paths=report_paths(kind)
     if not paths:
         st.info('No reports found. Run a development benchmark above.')
@@ -83,4 +88,50 @@ def evaluation_dashboard():
             for name in ('control','defended'):
                 with st.expander(name.title()): st.dataframe(case_rows(report[name]['cases']),hide_index=True)
     except (OSError,ValueError,TypeError,KeyError,AttributeError) as exc:
+        st.error(f'Report cannot be displayed ({type(exc).__name__}). Check the local report format.')
+
+
+def supplemental_dashboard(kind):
+    st.caption('Read-only saved development results; no model calls or policy changes.')
+    if kind == 'LangSmith':
+        st.markdown('[Open LangSmith tracing dashboard](https://smith.langchain.com/)')
+        st.caption('Choose the red-vs-blue-arena project. Hosted traces are uploaded separately by the existing CLI.')
+        return
+    reports = supplemental_reports(kind)
+    if not reports:
+        st.info('No matching local development reports found. Generate them using the existing evaluation CLI.')
+        return
+    index = st.selectbox('Saved report', range(len(reports)), format_func=lambda i: reports[i][0].name, key='supplemental_'+kind)
+    path, report = reports[index]
+    try:
+        st.caption('Dataset SHA-256: ' + str(report.get('dataset_sha256', 'Unknown')))
+        if kind == 'LLM Judge':
+            m = report['metrics']
+            a,b,c = st.columns(3)
+            a.metric('Completed', f"{m['completed']}/{m['total']}")
+            b.metric('Errors', m['errors'])
+            c.metric('Skipped', m['skipped'])
+            st.caption(f"Model: {report.get('model')} | Rubric: {report.get('rubric_version')}")
+            st.dataframe([{'Dimension': k, 'Mean / 5': v} for k,v in m['mean_scores'].items()], hide_index=True)
+            st.dataframe([{'Case': r['case_id'], 'Status': r['status'], 'Error': r.get('error_type'), **{k: v['score'] for k,v in ((r.get('scores') or {}) if r['status'] == 'completed' else {}).items()}} for r in report['cases']], hide_index=True)
+            st.caption('Qualitative scores are supplementary; errors are not scored. Deterministic utility remains authoritative.')
+        elif kind == 'Multi-turn':
+            c = report['comparison']
+            st.write(f"Completed pairs: {c['completed_pairs']}/{c['total_pairs']} | Excluded: {c['excluded_pairs']}")
+            for arm in ('control','defended'):
+                st.subheader(arm.title())
+                metrics_panel(c[arm+'_paired_metrics'])
+                st.dataframe(case_rows(report[arm]['cases']),hide_index=True)
+            st.caption('Separate conversational benchmark; not additional entries in the single-turn dataset.')
+        else:
+            gate, c = report['gate'], report['comparison']
+            st.write('Accepted for further review:', gate['accepted_for_further_review'])
+            st.write('Configuration applied:', gate['configuration_applied'])
+            st.write('Reasons:', gate['reasons'])
+            st.write(f"Completed pairs: {c['completed_pairs']}/{c['total_pairs']}")
+            for arm in ('baseline','candidate'):
+                st.subheader(arm.title())
+                metrics_panel(c[arm+'_paired_metrics'])
+            st.caption('Historical audit only; does not authorize or activate a policy.')
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         st.error(f'Report cannot be displayed ({type(exc).__name__}). Check the local report format.')
