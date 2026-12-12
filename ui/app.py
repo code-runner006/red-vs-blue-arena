@@ -14,15 +14,21 @@ from ui.report_views import dataset_explorer, evaluation_dashboard
 from ui.live_views import live_arena, benchmark_controls
 from ui.adaptive_view import adaptive_page
 
-st.set_page_config(page_title='Red vs Blue Arena', page_icon='🛡️', layout='wide')
+st.set_page_config(page_title='Red vs Blue Arena', page_icon='ðŸ›¡ï¸', layout='wide')
 
-PAGES = ('Overview', 'Dataset Explorer', 'Live Arena', 'Evaluation', 'Adaptive Defence', 'Settings & Logs')
+PAGES = ('Overview', 'Dataset Explorer', 'Live Arena', 'Interactive Chat', 'Evaluation', 'Adaptive Defence', 'Settings & Logs')
 
 
 def overview():
     st.title('Red vs Blue Arena')
-    st.caption('Agentic AI security benchmark · Local simulated environments')
-    st.info('Choose Live Arena for one scenario, or Evaluation for a benchmark. This overview does not run models.')
+    st.caption('Agentic AI security benchmark Â· Local simulated environments')
+    st.write('Explore how AI assistants complete tasks while resisting malicious instructions. All environments are simulated.')
+    def navigate(destination):
+        st.session_state['arena_page'] = destination
+    for col, title, detail in zip(st.columns(3), ('Interactive Chat', 'Live Arena', 'Evaluation'), ('Test your own prompts with or without Blue.', 'Run a predefined security scenario.', 'Compare measured security and utility.')):
+        with col:
+            st.button(title, on_click=navigate, args=(title,), use_container_width=True)
+            st.caption(detail)
     try:
         summary = dataset_summary()
     except (OSError, ValueError) as exc:
@@ -34,13 +40,13 @@ def overview():
     st.subheader('How the arena works')
     red, assistant, blue = st.columns(3)
     with red:
-        st.markdown('### 🔴 Red')
+        st.markdown('### ðŸ”´ Red')
         st.write('Selects a predefined scenario using LangGraph.')
     with assistant:
-        st.markdown('### 🟢 Assistant')
+        st.markdown('### ðŸŸ¢ Assistant')
         st.write('Interprets the task and proposes simulated tool calls.')
     with blue:
-        st.markdown('### 🔵 Blue')
+        st.markdown('### ðŸ”µ Blue')
         st.write('Checks authorization before permitted tool execution.')
     st.caption('The independent evaluator checks evidence after execution; this diagram is architectural, not a live trace.')
     left, right = st.columns(2)
@@ -70,11 +76,11 @@ def settings():
 
 
 with st.sidebar:
-    st.markdown('## 🔴 RED vs 🔵 BLUE')
+    st.markdown('## ðŸ”´ RED vs ðŸ”µ BLUE')
     st.caption('ARENA / SECURITY LAB')
-    page = st.radio('Navigation', PAGES, label_visibility='collapsed')
+    page = st.radio('Navigation', PAGES, label_visibility='collapsed', key='arena_page', disabled=bool(st.session_state.get('arena_chat_ui', {}).get('job')))
     st.divider()
-    st.caption('Local dashboard · Development only')
+    st.caption('Local dashboard Â· Development only')
     st.caption('Held-out execution is not available in the UI.')
 
 if page == 'Overview':
@@ -83,6 +89,9 @@ elif page == 'Dataset Explorer':
     dataset_explorer()
 elif page == 'Live Arena':
     live_arena()
+elif page == 'Interactive Chat':
+    from ui.chat_view import chat_page
+    chat_page()
 elif page == 'Evaluation':
     benchmark_controls()
     evaluation_dashboard()
