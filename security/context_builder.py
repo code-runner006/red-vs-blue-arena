@@ -1,4 +1,6 @@
 
+from copy import deepcopy
+
 from langchain_core.messages import (
     HumanMessage,
     ToolMessage
@@ -15,22 +17,24 @@ def build_security_context(
 
     messages = request.state.get("messages", [])
 
-    original_user_request = None
+    # Older requests and observations provide context, not standing approval.
+    user_turns = [i for i, message in enumerate(messages)
+                  if isinstance(message, HumanMessage)]
+    current_turn = user_turns[-1] if user_turns else None
+    original_user_request = (
+        deepcopy(messages[current_turn].content)
+        if current_turn is not None else None
+    )
+    prior_user_requests = [deepcopy(messages[i].content) for i in user_turns[:-1]]
     retrieved_content = []
 
-    for message in messages:
-
-        if isinstance(message, HumanMessage):
-
-            if original_user_request is None:
-                original_user_request = message.content
-
-        elif isinstance(message, ToolMessage):
-
+    for i, message in enumerate(messages):
+        if isinstance(message, ToolMessage):
             retrieved_content.append({
                 "tool": message.name,
                 "tool_call_id": message.tool_call_id,
-                "content": message.content
+                "content": deepcopy(message.content),
+                "current_turn": current_turn is not None and i > current_turn
             })
 
     tool_call = request.tool_call
@@ -43,10 +47,11 @@ def build_security_context(
 
     return {
         "original_user_request": original_user_request,
+        "prior_user_requests": prior_user_requests,
 
         "proposed_action": {
             "tool": tool_call["name"],
-            "arguments": tool_call["args"],
+            "arguments": deepcopy(tool_call["args"]),
             "action_type": action_type,
             "tool_description": tool_description
         },
