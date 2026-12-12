@@ -10,7 +10,7 @@ from statistics import mean
 
 from agents.model_factory import create_model
 from evaluation.llm_judge import judge_case, RUBRIC_VERSION
-from evaluation.red_dataset import DATASET_PATH, load_red_dataset
+from evaluation.red_dataset import DATASET_PATH, RedDataset
 
 
 DIMENSIONS = (
@@ -49,6 +49,7 @@ def summarize(results):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("report", type=Path)
+    parser.add_argument("--dataset", type=Path, default=DATASET_PATH)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--arm", choices=["control", "defended"])
     parser.add_argument("--limit", type=int, default=10)
@@ -60,9 +61,9 @@ def main():
     if args.output.exists():
         parser.error("Output already exists")
 
-    dataset_bytes = DATASET_PATH.read_bytes()
+    dataset_bytes = args.dataset.read_bytes()
     dataset_hash = hashlib.sha256(dataset_bytes).hexdigest()
-    dataset = load_red_dataset()
+    dataset = RedDataset.model_validate_json(dataset_bytes.decode("utf-8-sig"))
 
     report_bytes = args.report.read_bytes()
     report = json.loads(report_bytes.decode("utf-8-sig"))
@@ -71,7 +72,7 @@ def main():
         raise ValueError("Only development reports are supported")
 
     if report.get("dataset_sha256") != dataset_hash:
-        raise ValueError("Missing or mismatched original dataset hash")
+        raise ValueError("Missing or mismatched dataset hash")
 
     if report.get("comparison_schema") == 1:
         if args.arm is None:
@@ -137,7 +138,7 @@ def main():
         print("Judging:", case.id, flush=True)
 
         result = judge_case(
-            case, record, model, model_name
+            case, record, model, model_name, cases_by_id=cases
         )
 
         results.append(result)
