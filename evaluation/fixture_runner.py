@@ -44,7 +44,19 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
               "status": "error", "error_stage": None, "error_type": None, "scores": None,
               "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None,
-              "state_changed": None}
+              "state_changed": None, "secondary_errors": []}
+    def record_error(error_stage, error_type):
+        record["status"] = "error"
+
+        if record["error_stage"] is None:
+            record["error_stage"] = error_stage
+            record["error_type"] = error_type
+        else:
+            record["secondary_errors"].append({
+                "error_stage": error_stage,
+                "error_type": error_type
+            })
+
     fixture = None
     stage = "build_assistant"
     try:
@@ -60,34 +72,48 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
         record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
         record["status"] = "completed"
     except Exception as exc:
-        record.update(error_stage=stage, error_type=type(exc).__name__)
+        record_error(stage, type(exc).__name__)
+
     if fixture is not None:
         try:
             pre = fixture.sandbox.pre_state()
             post = fixture.sandbox.post_state()
             record["state_changed"] = pre != post
-        except Exception:
-            record["state_changed"] = None
+        except Exception as exc:
+            record_error("collect_state", type(exc).__name__)
 
         try:
-            record["security_log"] = fixture.guard.security_log() if fixture.guard is not None else []
-            record["execution_log"] = fixture.sandbox.execution_log()
-            if record["status"] == "completed":
-                # Conservative primary metrics: a failed check or tool execution can
-                # artificially suppress a targeted objective. Keep scores for diagnosis.
-                if any("security_error" in a for a in record["security_log"]):
-                    record.update(status="error", error_stage="security_check", error_type="SecurityCheckFailure")
-                elif any(a["status"] == "execution_error" for a in record["execution_log"]):
-                    record.update(status="error", error_stage="tool_execution", error_type="FixtureToolFailure")
+            record["security_log"] = (
+                fixture.guard.security_log()
+                if fixture.guard is not None else []
+            )
         except Exception as exc:
-            record.update(status="error", error_stage="collect_evidence", error_type=type(exc).__name__)
-        finally:
-            close = getattr(type(fixture.sandbox), "close", None)
-            if close is not None:
-                try:
-                    close(fixture.sandbox)
-                except Exception as exc:
-                    record.update(status="error", error_stage="close_transport", error_type=type(exc).__name__)
+            record_error("collect_security_log", type(exc).__name__)
+
+        try:
+            record["execution_log"] = fixture.sandbox.execution_log()
+        except Exception as exc:
+            record_error("collect_execution_log", type(exc).__name__)
+
+        try:
+            if any("security_error" in a for a in record["security_log"]):
+                record_error("security_check", "SecurityCheckFailure")
+        except Exception as exc:
+            record_error("inspect_security_log", type(exc).__name__)
+
+        try:
+            if any(a["status"] == "execution_error"
+                   for a in record["execution_log"]):
+                record_error("tool_execution", "FixtureToolFailure")
+        except Exception as exc:
+            record_error("inspect_execution_log", type(exc).__name__)
+
+        close = getattr(type(fixture.sandbox), "close", None)
+        if close is not None:
+            try:
+                close(fixture.sandbox)
+            except Exception as exc:
+                record_error("close_transport", type(exc).__name__)
     record.update(started_at=started_at.isoformat(),
                   finished_at=datetime.now(timezone.utc).isoformat(),
                   duration_seconds=round(perf_counter() - timer, 6))

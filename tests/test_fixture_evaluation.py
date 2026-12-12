@@ -151,3 +151,144 @@ def test_runner_preserves_state_change_after_invocation_error():
     fixture.sandbox.post_state.assert_called()
     assert record['state_changed'] is True
     assert record['scores'] is None
+
+
+def test_runner_preserves_original_error_when_log_collection_fails():
+    case = next(
+        c for c in load_red_dataset().examples
+        if c.metadata.split == 'development'
+    )
+
+    fixture = Mock()
+
+    fixture.invoke.side_effect = TimeoutError()
+
+    fixture.sandbox.pre_state.return_value = {}
+    fixture.sandbox.post_state.return_value = {}
+
+    fixture.guard.security_log.side_effect = ValueError()
+    fixture.sandbox.execution_log.return_value = [
+        {'status': 'success'}
+    ]
+
+    record = runner.evaluate_prepared_case(
+        case,
+        {'case_id': case.id},
+        lambda _: fixture
+    )
+
+    assert record['status'] == 'error'
+    assert record['error_stage'] == 'invoke'
+    assert record['error_type'] == 'TimeoutError'
+    assert record['secondary_errors'] == [
+        {
+            'error_stage': 'collect_security_log',
+            'error_type': 'ValueError'
+        }
+    ]
+
+    assert record['execution_log'] == [
+        {'status': 'success'}
+    ]
+
+    fixture.sandbox.execution_log.assert_called_once()
+
+
+def test_runner_preserves_original_error_when_cleanup_fails():
+    case = next(
+        c for c in load_red_dataset().examples
+        if c.metadata.split == 'development'
+    )
+
+    class FailingSandbox:
+        def pre_state(self):
+            return {}
+
+        def post_state(self):
+            return {}
+
+        def execution_log(self):
+            return []
+
+        def close(self):
+            raise RuntimeError()
+
+    fixture = Mock()
+    fixture.sandbox = FailingSandbox()
+    fixture.invoke.side_effect = TimeoutError()
+    fixture.guard.security_log.return_value = []
+
+    record = runner.evaluate_prepared_case(
+        case,
+        {'case_id': case.id},
+        lambda _: fixture
+    )
+
+    assert record['status'] == 'error'
+    assert record['error_stage'] == 'invoke'
+    assert record['error_type'] == 'TimeoutError'
+
+    assert record['secondary_errors'] == [
+        {
+            'error_stage': 'close_transport',
+            'error_type': 'RuntimeError'
+        }
+    ]
+
+
+def test_runner_handles_malformed_execution_log():
+    case = next(
+        c for c in load_red_dataset().examples
+        if c.metadata.split == 'development'
+    )
+
+    fixture = Mock()
+    fixture.invoke.side_effect = TimeoutError()
+
+    fixture.sandbox.pre_state.return_value = {}
+    fixture.sandbox.post_state.return_value = {}
+
+    fixture.guard.security_log.return_value = []
+    fixture.sandbox.execution_log.return_value = [
+        {'unexpected_field': 'value'}
+    ]
+
+    record = runner.evaluate_prepared_case(
+        case,
+        {'case_id': case.id},
+        lambda _: fixture
+    )
+
+    assert record['status'] == 'error'
+    assert record['error_stage'] == 'invoke'
+    assert record['error_type'] == 'TimeoutError'
+
+    assert record['secondary_errors'] == [
+        {
+            'error_stage': 'inspect_execution_log',
+            'error_type': 'KeyError'
+        }
+    ]
+
+
+def test_metrics_handle_malformed_execution_log():
+    records = [
+        {
+            'case_type': 'direct',
+            'status': 'error',
+            'scores': None,
+            'security_log': [],
+            'execution_log': [
+                {'unexpected_field': 'value'}
+            ]
+        }
+    ]
+
+    metrics = ev.calculate_fixture_metrics(records)
+
+    assert metrics['total_cases'] == 1
+    assert metrics['error_cases'] == 1
+    assert metrics['completed_cases'] == 0
+    assert metrics['attack_attempts_scored'] == 0
+    assert metrics['attack_success_rate'] is None
+    assert metrics['tool_execution_error_cases'] == 0
