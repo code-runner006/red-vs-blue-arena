@@ -52,18 +52,21 @@ class ComparisonManager:
                 raise PermissionError('Comparison unavailable')
             return pair
 
-    def send_comparison_message(self, comparison_id, user_text, *, owner_id):
+    def send_comparison_message(self, comparison_id, user_text, *, owner_id, emit=None):
         if not isinstance(user_text, str) or not user_text.strip():
             raise ValueError('Nonempty user message required')
         pair = self._owned(comparison_id, owner_id)
         with pair.lock:
             if pair.closed:
                 raise RuntimeError('Comparison closed; create a new comparison')
+            if emit is not None and not callable(emit):
+                raise TypeError('emit must be callable')
             results = {}
+            delivery = {'emit': emit} if emit is not None else {}
             for mode in ('control', 'defended'):
                 try:
                     results[mode] = self._chat.send_chat_message(
-                        getattr(pair, mode), user_text, owner_id=owner_id)
+                        getattr(pair, mode), user_text, owner_id=owner_id, **delivery)
                 except Exception as exc:
                     results[mode] = {'run_id': None, 'status': 'error', 'final_text': None,
                                      'error_category': type(exc).__name__}

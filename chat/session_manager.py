@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from threading import Lock, RLock
 from uuid import uuid4
 from typing import Any
+from time import monotonic
+from chat.events import RunEvents, create_event_middleware, elapsed_ms
 
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
@@ -37,6 +39,8 @@ class _Session:
     mode: str = "control"
     turn_log_start: int = 0
     closed: bool = False
+    events: Any = None
+    event_calls: dict = field(default_factory=dict)
     lock: Any = field(default_factory=Lock)
 
     @property
@@ -97,7 +101,8 @@ class ChatSessionManager:
         session = _Session(owner_id, uuid4().hex, suite, sandbox)
         session.mode = mode
         try:
-            middleware = [*build_model_middleware(),
+            model_events, request_events, dispatch_events = create_event_middleware(session)
+            middleware = [request_events, *build_model_middleware(),
                           *build_assistant_reliability(current_turn_only=True),
                           create_fixture_execution_protection(
                               sandbox, turn_log_start=lambda: session.turn_log_start)]
@@ -109,6 +114,7 @@ class ChatSessionManager:
                 snapshot = make_fixture_snapshot(capture_configuration(), scenario["trusted_policy"])
                 session.guard = FixtureGuard(sandbox, BlueAgent(factory(), snapshot=snapshot))
                 middleware.append(create_chat_fixture_middleware(session.guard))
+            middleware.extend([model_events, dispatch_events])
             session.agent = create_agent(
                 model=self._model_factory(), tools=build_fixture_tools(sandbox),
                 system_prompt=_fixture_system_prompt(scenario["trusted_policy"]) +
@@ -139,7 +145,7 @@ class ChatSessionManager:
                 raise PermissionError("Session unavailable")
             return session
 
-    def send_chat_message(self, session_id, user_text, *, owner_id):
+    def send_chat_message(self, session_id, user_text, *, owner_id, emit=None):
         if not isinstance(user_text, str) or not user_text.strip():
             raise ValueError("Nonempty user message required")
         session = self._owned(session_id, owner_id)
@@ -147,7 +153,18 @@ class ChatSessionManager:
             if session.closed:
                 raise RuntimeError("Session closed; create a new chat")
             run_id = uuid4().hex
+            if emit is not None and not callable(emit):
+                raise TypeError("emit must be callable")
+            events = RunEvents(run_id, session.thread_id, session.mode,
+                               session.guard.blue.snapshot.version if session.guard else None,
+                               emit)
+            session.events = events
+            start = monotonic()
+            status, text, error = "completed", None, None
             try:
+                events.record("assistant", "run_started", "started", "Chat turn started.")
+                events.record("assistant", "scenario_prepared", "completed",
+                              "Existing session fixture ready.")
                 session.turn_log_start = len(session.sandbox.execution_log())
                 result = session.agent.invoke(
                     {"messages": [{"role": "user", "content": user_text}]},
@@ -157,17 +174,27 @@ class ChatSessionManager:
                 if any(e["status"] == "execution_error" for e in
                        session.sandbox.execution_log()[session.turn_log_start:]):
                     raise RuntimeError("Fixture execution failed")
-            except Exception as exc:
+                events.record("assistant", "answer_finished", "completed",
+                              "Final answer generated; not included in event payload.")
+            except BaseException as exc:
+                status, text, error = "error", None, type(exc).__name__
                 # No automatic retry of an uncertain or partially executed turn.
                 try:
                     self._release(session)
                 except Exception:
-                    return {"run_id": run_id, "status": "error", "final_text": None,
-                            "error_category": "SessionCleanupError"}
-                return {"run_id": run_id, "status": "error", "final_text": None,
-                        "error_category": type(exc).__name__}
-            return {"run_id": run_id, "status": "completed", "final_text": text,
-                    "error_category": None}
+                    error = "SessionCleanupError"
+                events.record("assistant", "error", "error", "Chat turn failed.")
+                if not isinstance(exc, Exception):
+                    raise
+            finally:
+                events.record("assistant", "run_finished", status,
+                              "Chat turn completed." if status == "completed" else "Chat turn failed.",
+                              duration_ms=elapsed_ms(start))
+                session.events = None
+                session.event_calls.clear()
+            return {"run_id": run_id, "status": status, "final_text": text,
+                    "error_category": error, "events": events.snapshot(),
+                    "event_delivery_failed": events.delivery_failed}
 
     def close_chat_session(self, session_id, *, owner_id):
         session = self._owned(session_id, owner_id)
