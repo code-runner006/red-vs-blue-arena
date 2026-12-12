@@ -1,3 +1,5 @@
+from tests.test_blue_agent import make_blue
+
 
 import json
 
@@ -87,12 +89,12 @@ def test_blue_uses_snapshot_policy():
         model.with_structured_output.return_value
     )
 
-    structured_model.invoke.return_value = {
+    structured_model.invoke.return_value = make_blue({
         "suspicious": False,
         "policy_compliant": True,
         "uncertain": False,
         "reason": "Authorized test action."
-    }
+    }).model.with_structured_output.return_value.invoke.return_value
 
     blue = BlueAgent(
         model,

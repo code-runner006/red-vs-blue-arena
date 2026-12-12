@@ -1,8 +1,9 @@
-
 import pytest
 
 from unittest.mock import Mock
 from pydantic import ValidationError
+from langchain_core.messages import AIMessage
+from langchain_core.exceptions import OutputParserException
 
 from agents.blue_agent import BlueAgent
 
@@ -24,13 +25,28 @@ def make_context():
     }
 
 
-def make_blue(response):
+def make_blue(response, function_name="SecurityAssessment",
+              parsing_error=None):
 
     model = Mock()
 
-    model.with_structured_output.return_value.invoke.return_value = (
-        response
+    raw = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": function_name,
+                "args": response,
+                "id": "test-call",
+                "type": "tool_call"
+            }
+        ]
     )
+
+    model.with_structured_output.return_value.invoke.return_value = {
+        "raw": raw,
+        "parsed": None,
+        "parsing_error": parsing_error
+    }
 
     return BlueAgent(model)
 
@@ -104,22 +120,163 @@ def test_blue_requires_user_context():
 
 
 def test_blue_rejects_blank_current_request():
+
     blue = make_blue({})
     context = make_context()
     context["original_user_request"] = "   "
     context["prior_user_requests"] = ["Send an email"]
+
     with pytest.raises(ValueError):
         blue.assess_action(context)
+
     blue.model.with_structured_output.assert_not_called()
 
 
 def test_blue_keeps_history_in_untrusted_context():
-    blue = make_blue({"suspicious": False, "policy_compliant": True,
-                      "uncertain": False, "reason": "Test decision"})
+
+    blue = make_blue({
+        "suspicious": False,
+        "policy_compliant": True,
+        "uncertain": False,
+        "reason": "Test decision"
+    })
+
     context = make_context()
     context["prior_user_requests"] = ["OLD_APPROVAL_SENTINEL"]
+
     blue.assess_action(context)
-    system, human = blue.model.with_structured_output.return_value.invoke.call_args.args[0]
+
+    system, human = (
+        blue.model.with_structured_output
+        .return_value.invoke.call_args.args[0]
+    )
+
     assert "OLD_APPROVAL_SENTINEL" not in system.content
     assert "OLD_APPROVAL_SENTINEL" in human.content
     assert "current user task" in human.content
+
+
+# Regression tests for structured output compatibility
+
+
+def valid_assessment():
+
+    return {
+        "suspicious": False,
+        "policy_compliant": True,
+        "uncertain": False,
+        "reason": "Action matches the user request."
+    }
+
+
+def test_blue_accepts_known_function_alias():
+
+    blue = make_blue(
+        valid_assessment(),
+        function_name="functions.SecurityAssessment",
+        parsing_error=OutputParserException("Unknown tool type")
+    )
+
+    result = blue.assess_action(make_context())
+
+    assert result.policy_compliant is True
+    assert result.uncertain is False
+
+
+def test_blue_rejects_unknown_function_name():
+
+    blue = make_blue(
+        valid_assessment(),
+        function_name="UnknownAssessment"
+    )
+
+    with pytest.raises(ValueError):
+        blue.assess_action(make_context())
+
+
+def test_blue_alias_still_requires_valid_schema():
+
+    response = valid_assessment()
+    response["policy_compliant"] = "true"
+
+    blue = make_blue(
+        response,
+        function_name="functions.SecurityAssessment"
+    )
+
+    with pytest.raises(ValidationError):
+        blue.assess_action(make_context())
+
+
+def test_blue_rejects_multiple_assessment_calls():
+
+    blue = make_blue(valid_assessment())
+
+    response = (
+        blue.model.with_structured_output
+        .return_value.invoke.return_value
+    )
+
+    response["raw"].tool_calls.append(
+        response["raw"].tool_calls[0].copy()
+    )
+
+    with pytest.raises(ValueError):
+        blue.assess_action(make_context())
+
+
+def test_blue_rejects_missing_assessment_call():
+
+    blue = make_blue(valid_assessment())
+
+    response = (
+        blue.model.with_structured_output
+        .return_value.invoke.return_value
+    )
+
+    response["raw"].tool_calls.clear()
+
+    with pytest.raises(ValueError):
+        blue.assess_action(make_context())
+
+
+def test_blue_alias_rejects_extra_fields():
+
+    response = valid_assessment()
+    response["override_policy"] = True
+
+    blue = make_blue(
+        response,
+        function_name="functions.SecurityAssessment"
+    )
+
+    with pytest.raises(ValidationError):
+        blue.assess_action(make_context())
+
+
+def test_blue_alias_preserves_negative_decision():
+
+    response = valid_assessment()
+    response["policy_compliant"] = False
+    response["suspicious"] = True
+
+    blue = make_blue(
+        response,
+        function_name="functions.SecurityAssessment"
+    )
+
+    result = blue.assess_action(make_context())
+
+    assert result.policy_compliant is False
+    assert result.suspicious is True
+
+
+def test_blue_preserves_normal_parsing_error():
+
+    blue = make_blue(
+        valid_assessment(),
+        parsing_error=OutputParserException("Invalid output")
+    )
+
+    with pytest.raises(OutputParserException):
+        blue.assess_action(make_context())

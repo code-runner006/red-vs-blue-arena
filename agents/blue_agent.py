@@ -1,4 +1,3 @@
-
 import json
 from security.config_snapshot import capture_configuration
 
@@ -28,7 +27,8 @@ class BlueAgent:
 
         structured_model = self.model.with_structured_output(
             SecurityAssessment,
-            method="function_calling"
+            method="function_calling",
+            include_raw=True
         )
 
         retrieved = format_policy_hits(
@@ -70,7 +70,32 @@ class BlueAgent:
             messages
         )
 
-        if isinstance(response, SecurityAssessment):
-            response = response.model_dump()
+        return self._parse_assessment(response)
 
-        return SecurityAssessment.model_validate(response)
+    @staticmethod
+    def _parse_assessment(response):
+
+        raw = response["raw"]
+        parsing_error = response["parsing_error"]
+
+        calls = raw.tool_calls
+
+        if raw.invalid_tool_calls or len(calls) != 1:
+            raise ValueError(
+                "Expected exactly one valid security assessment."
+            )
+
+        call = calls[0]
+
+        if call["name"] == "functions.SecurityAssessment":
+            return SecurityAssessment.model_validate(call["args"])
+
+        if call["name"] != "SecurityAssessment":
+            raise ValueError(
+                "Unexpected security assessment function name."
+            )
+
+        if parsing_error is not None:
+            raise parsing_error
+
+        return SecurityAssessment.model_validate(call["args"])

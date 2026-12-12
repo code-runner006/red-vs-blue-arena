@@ -1,3 +1,5 @@
+from tests.test_blue_agent import make_blue
+
 from copy import deepcopy
 from dataclasses import replace
 from hashlib import sha256
@@ -159,8 +161,8 @@ def test_blue_without_snapshot_uses_approved_policy(setup):
     args, _ = setup
     active = approve_candidate(*args, final_approval(args))
     model = Mock()
-    model.with_structured_output.return_value.invoke.return_value = {
-        "suspicious": False, "policy_compliant": True, "uncertain": False, "reason": "test"}
+    model.with_structured_output.return_value.invoke.return_value = make_blue({
+        "suspicious": False, "policy_compliant": True, "uncertain": False, "reason": "test"}).model.with_structured_output.return_value.invoke.return_value
     BlueAgent(model).assess_action({"original_user_request":"Read notes"})
     messages = model.with_structured_output.return_value.invoke.call_args.args[0]
     assert args[3].proposed_change.proposed_value in messages[0].content
