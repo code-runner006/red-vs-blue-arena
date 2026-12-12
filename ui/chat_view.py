@@ -186,8 +186,8 @@ def chat_page():
     if prompt and prompt.strip():
         try:
             begin_turn(s, prompt)
-        except Exception:
-            s['failed'] = True
-            st.error('Could not start the turn. Reset before trying again.')
-            return
-        st.rerun()
+        except Exception as exc:
+            st.error(
+        f"Could not create chat: {type(exc).__name__}."
+    )
+    return
