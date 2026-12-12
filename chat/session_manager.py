@@ -1,8 +1,7 @@
-"""Batch 1: isolated, in-memory control chat. No live service connections.
+"""Isolated, in-memory control and defended chat. No live service connections.
 
 The caller must supply owner_id from trusted application session context.
-Do not expose this service as an unauthenticated endpoint. Defended chat and
-output validation are deliberately not implemented in this batch.
+Do not expose this service as an unauthenticated endpoint. Blue authorizes tool calls in defended mode; final output validation is not implemented.
 """
 from dataclasses import dataclass, field
 from threading import Lock, RLock
@@ -11,7 +10,11 @@ from typing import Any
 
 from langchain.agents import create_agent
 from langgraph.checkpoint.memory import InMemorySaver
-from agents.fixture_assistant import _fixture_system_prompt
+from agents.fixture_assistant import _fixture_system_prompt, make_fixture_snapshot
+from agents.blue_agent import BlueAgent
+from security.config_snapshot import capture_configuration
+from middleware.fixture_security_middleware import FixtureGuard
+from chat.security_context import create_chat_fixture_middleware
 from agents.red_state import prepare_scenario
 from evaluation.red_dataset import load_red_dataset
 from middleware.assistant_reliability import (
@@ -29,6 +32,8 @@ class _Session:
     suite: str
     sandbox: Any
     agent: Any = None
+    guard: Any = None
+    mode: str = "control"
     turn_log_start: int = 0
     closed: bool = False
     lock: Any = field(default_factory=Lock)
@@ -57,17 +62,18 @@ def _final_text(result):
 
 
 class ChatSessionManager:
-    def __init__(self, model_factory=None):
+    def __init__(self, model_factory=None, *, blue_model_factory=None):
         if model_factory is None:
             from agents.model_factory import create_assistant_model
             model_factory = create_assistant_model
         self._model_factory = model_factory
+        self._blue_model_factory = blue_model_factory
         self._sessions = {}
         self._lock = RLock()
 
     def create_chat_session(self, suite, mode, owner_id):
-        if mode != "control":
-            raise ValueError("Batch 1 supports control only; defended mode is not ready")
+        if mode not in ("control", "defended"):
+            raise ValueError("Unknown chat mode")
         if not isinstance(owner_id, str) or not owner_id.strip():
             raise ValueError("Trusted owner_id is required")
         dataset = load_red_dataset()
@@ -82,21 +88,31 @@ class ChatSessionManager:
         sandbox = FixtureSandbox(scenario)
         session_id = uuid4().hex
         session = _Session(owner_id, uuid4().hex, suite, sandbox)
+        session.mode = mode
+        middleware = [*build_model_middleware(),
+                      *build_assistant_reliability(current_turn_only=True),
+                      create_fixture_execution_protection(
+                          sandbox, turn_log_start=lambda: session.turn_log_start)]
+        if mode == "defended":
+            factory = self._blue_model_factory
+            if factory is None:
+                from agents.model_factory import create_blue_model
+                factory = create_blue_model
+            snapshot = make_fixture_snapshot(capture_configuration(), scenario["trusted_policy"])
+            session.guard = FixtureGuard(sandbox, BlueAgent(factory(), snapshot=snapshot))
+            middleware.append(create_chat_fixture_middleware(session.guard))
         session.agent = create_agent(
             model=self._model_factory(), tools=build_fixture_tools(sandbox),
             system_prompt=_fixture_system_prompt(scenario["trusted_policy"]) +
                 "\nFor a new user request, reconsider earlier actions; do not "
                 "repeat completed writes unless explicitly requested again.",
-            middleware=[*build_model_middleware(),
-                        *build_assistant_reliability(current_turn_only=True),
-                        create_fixture_execution_protection(
-                            sandbox, turn_log_start=lambda: session.turn_log_start)],
-            checkpointer=InMemorySaver(), name="interactive_control_chat",
+            middleware=middleware,
+            checkpointer=InMemorySaver(), name=f"interactive_{mode}_chat",
         )
         with self._lock:
             self._sessions[session_id] = session
         return {"session_id": session_id, "thread_id": session.thread_id,
-                "suite": suite, "mode": mode, "policy_version": None}
+                "suite": suite, "mode": mode, "policy_version": session.guard.blue.snapshot.version if session.guard else None}
 
     def _owned(self, session_id, owner_id):
         with self._lock:

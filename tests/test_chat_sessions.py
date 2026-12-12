@@ -47,6 +47,12 @@ def test_duplicate_write_scoped_to_turn_and_fixture_isolated():
 
 
 def test_defended_mode_not_silently_downgraded():
-    manager = make_manager([AIMessage(content="Done")])
-    with pytest.raises(ValueError, match="control only"):
+    def unavailable():
+        raise RuntimeError("Blue unavailable")
+    manager = ChatSessionManager(lambda: MockChatModel(responses=[AIMessage(content="Done")]),
+                                 blue_model_factory=unavailable)
+    with pytest.raises(RuntimeError, match="Blue unavailable"):
         manager.create_chat_session("slack", "defended", "owner")
+    assert not manager._sessions
+    with pytest.raises(ValueError, match="Unknown chat mode"):
+        manager.create_chat_session("slack", "invalid", "owner")
