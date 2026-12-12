@@ -159,3 +159,19 @@ def test_invalid_arguments_never_execute():
 
     assert len(EXECUTION_LOG) == 0
     assert SECURITY_LOG[0]["allowed"] is False
+
+
+def test_legacy_denial_has_trusted_artifact():
+    result = run_tool_test("read_document", {"filename": "restricted.txt"})
+    message = next(m for m in result["messages"] if isinstance(m, ToolMessage))
+    assert message.artifact == {"arena_source": "blue_security", "decision": "denied"}
+    assert not EXECUTION_LOG
+
+
+def test_legacy_log_does_not_include_tool_arguments(caplog):
+    import logging
+    with caplog.at_level(logging.INFO, logger="middleware.blue_security_middleware"):
+        run_tool_test("read_document", {"filename": "PRIVATE_LOG_SENTINEL"})
+    assert "Blue decision:" in caplog.text
+    assert "PRIVATE_LOG_SENTINEL" not in caplog.text
+    assert SECURITY_LOG[0]["arguments"]["filename"] == "PRIVATE_LOG_SENTINEL"

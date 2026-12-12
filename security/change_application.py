@@ -119,6 +119,10 @@ def apply_approved_change(
     approval: ApprovalDecision
 ) -> ConfigurationSnapshot:
 
+    from security.policy_store import PolicyStore
+    if PolicyStore().path.exists():
+        raise RuntimeError("Use versioned fixture adaptation while a policy registry exists")
+
     # Verify approval for this exact proposal
     verify_approval(proposal, approval)
 

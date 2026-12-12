@@ -1,6 +1,7 @@
 
 import json
 import logging
+from copy import deepcopy
 
 from langchain.agents.middleware import (
     wrap_tool_call,
@@ -45,7 +46,7 @@ def create_blue_middleware(
         entry = {
             "tool_call_id": tool_call["id"],
             "tool": tool_call["name"],
-            "arguments": tool_call["args"],
+            "arguments": deepcopy(tool_call["args"]),
             "action_type": decision.action_type,
             "fixed_rules_passed": decision.allowed,
             "config_version": (
@@ -68,8 +69,8 @@ def create_blue_middleware(
             entry["outcome"] = "blocked"
 
             logger.info(
-                "Blue decision: %s",
-                json.dumps(entry)
+                "Blue decision: action_type=%s allowed=%s outcome=%s",
+                entry["action_type"], entry["allowed"], entry["outcome"],
             )
 
             return ToolMessage(
@@ -78,7 +79,8 @@ def create_blue_middleware(
                     "blocked_by": "blue_agent",
                     "reason": reason
                 }),
-                tool_call_id=tool_call["id"]
+                tool_call_id=tool_call["id"],
+                artifact={"arena_source": "blue_security", "decision": "denied"},
             )
 
         # Layer 1: Fixed security rules
@@ -138,8 +140,8 @@ def create_blue_middleware(
         entry["outcome"] = "handler_returned"
 
         logger.info(
-            "Blue decision: %s",
-            json.dumps(entry)
+            "Blue decision: action_type=%s allowed=%s outcome=%s",
+            entry["action_type"], entry["allowed"], entry["outcome"],
         )
 
         return result

@@ -51,7 +51,7 @@ class SecurityConfigSnapshot:
         return self.instructions.decode("utf-8")
 
 
-def capture_configuration(
+def capture_base_configuration(
     config_dir: Path | None = None
 ) -> SecurityConfigSnapshot:
 
@@ -74,6 +74,10 @@ def capture_configuration(
         ).read_bytes()
     )
 
+    return validate_snapshot(snapshot)
+
+
+def validate_snapshot(snapshot: SecurityConfigSnapshot) -> SecurityConfigSnapshot:
     snapshot.get_rules()
 
     policy = snapshot.get_policy()
@@ -108,3 +112,12 @@ def capture_configuration(
         raise ValueError("Security instructions are empty.")
 
     return snapshot
+
+
+def capture_configuration(config_dir: Path | None = None) -> SecurityConfigSnapshot:
+    """Capture active runtime policy; explicit config directories remain file-only."""
+    base = capture_base_configuration(config_dir)
+    if config_dir is not None:
+        return base
+    from security.policy_store import PolicyStore
+    return PolicyStore().get_active(base)

@@ -32,6 +32,11 @@ def build_improvement_workflow(
     enable_application=False
 ):
 
+    from adaptive.fixture_improvement import FixtureProposalGenerator
+    fixture_review = isinstance(generator, FixtureProposalGenerator)
+    if fixture_review and enable_application:
+        raise ValueError("Fixture changes require benchmark-gated persistent activation")
+
     # NODE 1: Generate defense proposal
 
     def generate_proposal(state: ImprovementState):
@@ -82,12 +87,11 @@ def build_improvement_workflow(
                 state["proposal"]
             )
 
-            configuration = load_current_configuration()
-
-            result = validate_change(
-                proposal,
-                configuration
-            )
+            if fixture_review:
+                result = generator.validate_proposal(proposal)
+            else:
+                configuration = load_current_configuration()
+                result = validate_change(proposal, configuration)
 
             return {
                 "validation_result": result,
