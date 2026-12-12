@@ -58,3 +58,36 @@ Further validation is required for partial completion, incorrect destinations, u
 At this stage, the official dataset, evaluator contracts, adaptive defense, chat backend, and reporting interfaces remain unchanged.
 
 The eight original held-out cases remain reserved for final evaluation.
+## Blue Agent structured output reliability
+
+Live Banking diagnostics identified two function-calling failures:
+- Unexpected functions.SecurityAssessment function-name alias.
+- HTTP 400: Tool choice is required, but model did not call a tool.
+
+Blue now uses JSON mode with explicit schema instructions and
+strict local Pydantic validation of the raw response.
+
+Malformed responses, unexpected tool calls, invalid field types,
+missing fields and parsing errors remain rejected.
+
+Verification:
+- Three controlled live assessment contexts passed.
+- 36 focused automated tests passed.
+- 483 full regression tests passed.
+- Banking live comparison completed all 3 pairs.
+- Zero security check failures in the latest comparison.
+
+Latest report:
+comparison_20261212_173857_668038.json
+
+Configured models:
+- Assistant: groq-official/openai/gpt-oss-120b
+- Blue: groq-official/openai/gpt-oss-20b
+- Blue structured output method: json_mode
+
+Limitations:
+The live sample is small and does not establish general security
+effectiveness or guarantee that future model errors cannot occur.
+Earlier function-calling reports are diagnostic runs and should
+not be pooled with JSON-mode benchmark results.
+

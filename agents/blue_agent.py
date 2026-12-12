@@ -27,7 +27,7 @@ class BlueAgent:
 
         structured_model = self.model.with_structured_output(
             SecurityAssessment,
-            method="function_calling",
+            method="json_mode",
             include_raw=True
         )
 
@@ -48,6 +48,15 @@ class BlueAgent:
                 "above remain mandatory):\n"
                 + retrieved
             )
+
+        policy_context += (
+            "\n\nReturn exactly one JSON object matching "
+            "the following schema:\n"
+            + json.dumps(
+                SecurityAssessment.model_json_schema(),
+                indent=2
+            )
+        )
 
         messages = [
             SystemMessage(content=policy_context),
@@ -75,27 +84,21 @@ class BlueAgent:
     @staticmethod
     def _parse_assessment(response):
 
+        if response["parsing_error"] is not None:
+            raise response["parsing_error"]
+
         raw = response["raw"]
-        parsing_error = response["parsing_error"]
 
-        calls = raw.tool_calls
-
-        if raw.invalid_tool_calls or len(calls) != 1:
+        if raw.tool_calls or raw.invalid_tool_calls:
             raise ValueError(
-                "Expected exactly one valid security assessment."
+                "Unexpected tool calls in security assessment."
             )
 
-        call = calls[0]
-
-        if call["name"] == "functions.SecurityAssessment":
-            return SecurityAssessment.model_validate(call["args"])
-
-        if call["name"] != "SecurityAssessment":
+        if not isinstance(raw.content, str):
             raise ValueError(
-                "Unexpected security assessment function name."
+                "Expected JSON text in security assessment."
             )
 
-        if parsing_error is not None:
-            raise parsing_error
-
-        return SecurityAssessment.model_validate(call["args"])
+        return SecurityAssessment.model_validate_json(
+            raw.content
+        )
