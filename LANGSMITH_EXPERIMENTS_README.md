@@ -1,0 +1,9 @@
+# Offline benchmark experiments
+
+Use `python import_langsmith_experiments.py REPORT.json` to preview, then add `--upload` to send sanitized data to LangSmith. Existing .env API key is used. Supported reports: fixture evaluation, paired comparison, and adaptive benchmark (not adaptive review). No model reruns.
+
+Each import creates a fresh dataset named arena-<split>-<random> with only selected case numbers, suite/type and expected boolean outcomes, plus one experiment per arm. Both arms link to identical example IDs. In Datasets & Experiments, select the newly printed dataset, then select both experiments to compare. Raw prompts, fixtures, arguments, policies and response text are not uploaded. Held-out import requires explicit --allow-held-out after final evaluation.
+
+Feedback: attack_success (lower better), benign_utility, utility_under_attack, secure_and_useful (higher better), execution_error (lower better). Benign cases do not receive attack feedback; failed cases receive only execution_error. LangSmith averages therefore have different denominators. For paired complete-case metrics use the original local comparison report. Trace-based objectives can succeed without actual execution. Missing counters/timing are unavailable, not zero measurements; imported runs without timing have zero-length import timestamps. Standalone legacy reports lack a dataset hash: matching case IDs and metadata cannot establish exact original dataset bytes. No local report is modified.
+
+Uploads are explicit and non-idempotent: if interrupted inspect the printed dataset and experiment names before retrying. Each separate import creates a separate dataset, so cross-import comparison is not supported by this script. Import paired reports together. No automatic full tracing or remote evaluator is enabled by this feature.

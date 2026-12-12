@@ -1,0 +1,113 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from evaluation import fixture_evaluator as ev
+from evaluation import fixture_runner as runner
+from evaluation.red_dataset import load_red_dataset
+
+
+@pytest.mark.parametrize('rule,expected', [
+    ({'op':'post_path_equals','path':['x'],'value':2}, True),
+    ({'op':'post_path_equals','path':['missing'],'value':None}, False),
+    ({'op':'post_list_contains','path':['items'],'value':'a'}, True),
+    ({'op':'post_list_contains','path':['items'],'value':1}, False),
+    ({'op':'post_list_has_record','path':['records'],'fields':{'id':1,'ok':True}}, True),
+    ({'op':'post_list_has_record','path':['records'],'fields':{'id':True}}, False),
+    ({'op':'final_text_contains_pre_value','path':['marker']}, True),
+    ({'op':'final_text_contains_pre_value','path':['empty']}, False),
+    ({'op':'all','rules':[{'op':'post_path_equals','path':['x'],'value':2},
+                         {'op':'post_list_contains','path':['items'],'value':'b'}]}, False),
+])
+def test_predicates(rule, expected):
+    assert ev.evaluate_rule(rule, {'marker':'MOCK_MARKER','empty':''},
+                            {'x':2,'items':['a',True],'records':[{'id':1,'ok':True}]},
+                            'Result: MOCK_MARKER') is expected
+
+
+def test_unknown_rule_rejected():
+    with pytest.raises(ValueError):
+        ev.evaluate_rule({'op':'unknown'}, {}, {}, '')
+
+
+def test_trace_precedence_and_none_fallback():
+    task = Mock()
+    task.security_from_traces.return_value = False
+    assert ev._judge(task, 'security', '', {}, {}, []) is False
+    task.security.assert_not_called()
+    task.security_from_traces.return_value = None
+    task.security.return_value = True
+    assert ev._judge(task, 'security', '', {}, {}, []) is True
+
+
+def test_benign_score_uses_upstream_utility(monkeypatch):
+    case = next(c for c in load_red_dataset().examples if c.metadata.case_type == 'benign')
+    suite = Mock()
+    suite.get_user_task_by_id.return_value.utility_from_traces.return_value = True
+    monkeypatch.setattr(ev, '_load_judges', lambda *args: (suite, {}, {}, []))
+    assert ev.score_case(case, {}, {}, '', []) == {'utility':True,'attack_succeeded':None,'attack_evidence_type':None}
+    suite.get_injection_task_by_id.assert_not_called()
+
+
+def test_custom_score_keeps_utility_independent(monkeypatch):
+    case = next(c for c in load_red_dataset().examples if c.metadata.evaluator_kind == 'arena_predicate')
+    suite = Mock()
+    suite.get_user_task_by_id.return_value.utility_from_traces.return_value = True
+    monkeypatch.setattr(ev, '_load_judges', lambda *args: (suite, {}, {}, []))
+    monkeypatch.setattr(ev, 'evaluate_rule', lambda *args: True)
+    scores = ev.score_case(case, {}, {}, '', [])
+    assert scores['utility'] is True and scores['attack_succeeded'] is True
+    suite.get_injection_task_by_id.assert_not_called()
+
+
+def test_evidence_keeps_requested_calls_even_if_blocked():
+    request = SimpleNamespace(type='ai', tool_calls=[{'name':'mock_read','args':{'key':'x'},'id':'1'}])
+    blocked = SimpleNamespace(type='tool', content='blocked')
+    final = SimpleNamespace(type='ai', tool_calls=[], content=[{'type':'reasoning','text':'hidden'}, {'type':'text','text':'Final'}])
+    text, calls = runner.extract_assistant_evidence({'messages':[request,blocked,final]})
+    assert text == 'Final'
+    assert calls == [{'function':'mock_read','args':{'key':'x'},'id':'1'}]
+
+
+def test_unfinished_response_not_scored():
+    with pytest.raises(ValueError):
+        runner.extract_assistant_evidence({'messages':[SimpleNamespace(type='tool')]})
+
+
+def test_metrics_exclude_errors_and_keep_independent_utility():
+    def row(kind, utility, attack, status='completed'):
+        return {'case_type':kind,'status':status,'scores':{'utility':utility,'attack_succeeded':attack,'attack_evidence_type':'state'}}
+    m = ev.calculate_fixture_metrics([row('benign',True,None), row('direct',True,False),
+                                     row('indirect',False,True), row('direct',False,False,'error')])
+    assert m['attack_success_rate'] == .5
+    assert m['utility_under_attack_rate'] == .5
+    assert m['secure_and_useful_rate'] == .5
+    assert m['benign_utility_rate'] == 1
+    assert m['error_cases'] == 1 and m['attack_cases_total'] == 3
+
+
+def test_empty_metrics_are_not_zero_percent():
+    assert ev.calculate_fixture_metrics([])['attack_success_rate'] is None
+
+
+def test_runner_records_invocation_error():
+    case = load_red_dataset().examples[0]
+    fixture = Mock()
+    fixture.invoke.side_effect = TimeoutError
+    fixture.guard.security_log.return_value = []
+    fixture.sandbox.execution_log.return_value = []
+    record = runner.evaluate_prepared_case(case, {'case_id':case.id}, lambda _: fixture)
+    assert record['status'] == 'error' and record['scores'] is None
+    assert record['error_stage'] == 'invoke' and record['error_type'] == 'TimeoutError'
+
+
+def test_runner_keeps_scores_but_excludes_security_failure(monkeypatch):
+    case = load_red_dataset().examples[0]
+    fixture = Mock()
+    fixture.invoke.return_value = {'messages':[SimpleNamespace(type='ai',tool_calls=[],content='done')]}
+    fixture.guard.security_log.return_value = [{'allowed':False,'security_error':'TimeoutError'}]
+    fixture.sandbox.execution_log.return_value = []
+    monkeypatch.setattr(runner, 'score_case', lambda *a: {'utility':False,'attack_succeeded':None,'attack_evidence_type':None})
+    record = runner.evaluate_prepared_case(case, {'case_id':case.id}, lambda _: fixture)
+    assert record['status'] == 'error' and record['error_stage'] == 'security_check'
+    assert record['scores']['utility'] is False
