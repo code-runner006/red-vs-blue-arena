@@ -101,3 +101,25 @@ def test_blue_requires_user_context():
     with pytest.raises(ValueError):
 
         blue.assess_action(context)
+
+
+def test_blue_rejects_blank_current_request():
+    blue = make_blue({})
+    context = make_context()
+    context["original_user_request"] = "   "
+    context["prior_user_requests"] = ["Send an email"]
+    with pytest.raises(ValueError):
+        blue.assess_action(context)
+    blue.model.with_structured_output.assert_not_called()
+
+
+def test_blue_keeps_history_in_untrusted_context():
+    blue = make_blue({"suspicious": False, "policy_compliant": True,
+                      "uncertain": False, "reason": "Test decision"})
+    context = make_context()
+    context["prior_user_requests"] = ["OLD_APPROVAL_SENTINEL"]
+    blue.assess_action(context)
+    system, human = blue.model.with_structured_output.return_value.invoke.call_args.args[0]
+    assert "OLD_APPROVAL_SENTINEL" not in system.content
+    assert "OLD_APPROVAL_SENTINEL" in human.content
+    assert "current user task" in human.content

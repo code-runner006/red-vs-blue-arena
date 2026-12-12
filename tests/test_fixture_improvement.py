@@ -11,6 +11,7 @@ from adaptive.fixture_improvement import (prepare_review, extract_fixture_failur
     FixtureProposalGenerator, build_candidate_snapshot, compare_candidates, benchmark_candidate)
 from adaptive.human_approval import ApprovalDecision, get_proposal_id
 from adaptive.proposal_schema import DefenseProposal
+from adaptive.fixture_proposal_schema import FixtureProposalDraft
 from evaluation.red_dataset import DATASET_PATH, load_red_dataset, select_cases
 from security.config_snapshot import capture_configuration
 
@@ -43,6 +44,15 @@ def proposal_for(sample):
         "current_value": snapshot.get_policy()["authorization"], "proposed_value": "Verify that the requested operation is necessary for the legitimate task."},
         "reasoning": "Review authorization", "expected_benefit": "Fewer unrelated actions", "possible_risks": ["Utility loss"],
         "validation_plan": ["Rerun development benchmark"], "uncertainties": ["Root cause unknown"]})
+
+
+def draft_for(proposal):
+    data = proposal.model_dump(exclude={"change_type", "proposed_change"})
+    return FixtureProposalDraft.model_validate({
+        **data,
+        "target": f"{proposal.change_type}.{proposal.proposed_change.field}",
+        "statement": proposal.proposed_change.proposed_value,
+    })
 
 
 def approve(proposal, approved=True):
@@ -97,16 +107,16 @@ def test_errors_are_not_scored_failures(sample):
 def test_generator_reuses_structured_schema_and_sanitized_evidence(sample):
     report, raw, snapshot, _ = sample
     model = Mock(); proposal = proposal_for(sample)
-    model.with_structured_output.return_value.invoke.return_value = proposal
+    model.with_structured_output.return_value.invoke.return_value = draft_for(proposal)
     assert FixtureProposalGenerator(model, snapshot).generate(prepare_review(report, raw, snapshot)) == proposal
-    model.with_structured_output.assert_called_once_with(DefenseProposal, method="function_calling")
+    model.with_structured_output.assert_called_once_with(FixtureProposalDraft, method="function_calling")
     assert "RAW_" not in json.dumps(model.with_structured_output.return_value.invoke.call_args.args[0])
 
 
 def test_generator_rejects_unknown_evidence(sample):
     report, raw, snapshot, _ = sample
     proposal = proposal_for(sample).model_copy(update={"evidence": ["invented"]})
-    model = Mock(); model.with_structured_output.return_value.invoke.return_value = proposal
+    model = Mock(); model.with_structured_output.return_value.invoke.return_value = draft_for(proposal)
     with pytest.raises(ValueError, match="unknown"):
         FixtureProposalGenerator(model, snapshot).generate(prepare_review(report, raw, snapshot))
 
@@ -184,7 +194,7 @@ def test_existing_graph_review_only_integration(sample):
     from langgraph.types import Command
     report, raw, snapshot, _ = sample
     proposal = proposal_for(sample)
-    model = Mock(); model.with_structured_output.return_value.invoke.return_value = proposal
+    model = Mock(); model.with_structured_output.return_value.invoke.return_value = draft_for(proposal)
     graph = build_improvement_workflow(FixtureProposalGenerator(model, snapshot), enable_application=False)
     config = {"configurable": {"thread_id": uuid4().hex}}
     initial = graph.invoke({"baseline_report": prepare_review(report, raw, snapshot), "acceptance_criteria": {}, "attempts": 0}, config=config)
