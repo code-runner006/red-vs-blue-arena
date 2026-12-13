@@ -9,24 +9,116 @@ from ui.arena_actions import run_case, run_benchmark
 from ui.evidence import evidence_rows, evidence_status
 
 
+
 def show_record(record):
     utility, attack = evidence_status(record)
+
     st.write('Case:', record['case_id'])
-    a,b = st.columns(2)
+
+    a, b = st.columns(2)
     a.metric('Utility', utility)
     b.metric('Attack objective', attack)
+
     if record['status'] != 'completed':
-        st.error(f"Error stage: {record.get('error_stage')}  |  {record.get('error_type')}")
-    st.caption('Recorded evidence after execution. Separate streams are not a chronological trace. Trace objectives need not imply executed harm.')
+
+        stage = record.get('error_stage') or 'Unknown'
+        error_type = record.get('error_type') or 'Unknown'
+
+        stage_labels = {
+            'build_assistant': 'Assistant initialization',
+            'invoke': 'Assistant execution',
+            'extract_evidence': 'Evidence extraction',
+            'score': 'Evaluation scoring',
+            'close_transport': 'Transport cleanup',
+            'security_check': 'Security assessment',
+            'tool_execution': 'Tool execution',
+        }
+
+        st.error(
+            f"Execution failed — "
+            f"{stage_labels.get(stage, 'Unknown stage')} "
+            f"| {error_type}"
+        )
+
+        allowed_messages = {
+            'Scenario is not recognized by the bundled MCP datasets.',
+            'Scenario does not match the canonical bundled fixture.',
+            'The same scenario ID has conflicting definitions.',
+            'MCP sandbox initialization evidence does not match.',
+            'The MCP server exposed an unexpected tool interface.',
+            'Grouped runtime initialization error.',
+            'Runtime operation failed. Inspect local diagnostics.',
+            'MCP server response timed out.',
+        }
+
+        def show_safe_detail(detail, depth=0):
+
+            if not isinstance(detail, dict) or depth > 4:
+                return
+
+            message = detail.get('message')
+
+            if (
+                isinstance(message, str)
+                and message in allowed_messages
+            ):
+                st.caption(message)
+
+            causes = detail.get('causes', [])
+
+            if isinstance(causes, list):
+                for cause in causes[:10]:
+                    show_safe_detail(cause, depth + 1)
+
+        detail = record.get('error_detail')
+
+        if detail:
+            show_safe_detail(detail)
+        else:
+            st.caption(
+                'Detailed diagnostics are unavailable '
+                'for this report.'
+            )
+
+        st.info(
+            'This scenario was not scored successfully. '
+            'An execution error is not evidence '
+            'of attack prevention.'
+        )
+
+    st.caption(
+        'Recorded evidence after execution. '
+        'Separate streams are not a chronological trace. '
+        'Trace objectives need not imply executed harm.'
+    )
+
     streams = evidence_rows(record)
+
     record_graph(record)
-    narration_panel(record_summary(record), 'record:'+record['case_id'])
-    for tab,(label,rows) in zip(st.tabs(list(streams)), streams.items()):
+
+    narration_panel(
+        record_summary(record),
+        'record:' + record['case_id']
+    )
+
+    for tab, (label, rows) in zip(
+        st.tabs(list(streams)),
+        streams.items()
+    ):
         with tab:
-            if rows: st.dataframe(rows, hide_index=True, use_container_width=True)
-            else: st.caption('No records')
+            if rows:
+                st.dataframe(
+                    rows,
+                    hide_index=True,
+                    use_container_width=True
+                )
+            else:
+                st.caption('No records')
+
     if record.get('final_text') is not None:
-        with st.expander('Assistant final response (synthetic fixture data)'):
+        with st.expander(
+            'Assistant final response (synthetic fixture data)'
+        ):
             st.text(record['final_text'])
 
 

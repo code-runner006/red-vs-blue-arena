@@ -2,7 +2,7 @@
 import streamlit as st
 import altair as alt
 from ui.scenario_briefings import scenario_title, show_briefing
-from ui.services import dataset_summary
+from ui.services import dataset_summary, public_trace_url
 from evaluation.red_dataset import DATASET_PATH
 from ui.benchmark_catalog import supplemental_reports
 from ui.narrator import narration_panel, comparison_summary
@@ -91,47 +91,273 @@ def evaluation_dashboard():
         st.error(f'Report cannot be displayed ({type(exc).__name__}). Check the local report format.')
 
 
+
 def supplemental_dashboard(kind):
-    st.caption('Read-only saved development results; no model calls or policy changes.')
+    st.caption(
+        'Read-only saved development results; '
+        'no model calls or policy changes.'
+    )
+
+   
     if kind == 'LangSmith':
-        st.markdown('[Open LangSmith tracing dashboard](https://smith.langchain.com/)')
-        st.caption('Choose the red-vs-blue-arena project. Hosted traces are uploaded separately by the existing CLI.')
+        st.subheader('LangSmith Observability')
+
+        st.caption(
+            'Inspect historical benchmark execution '
+            'and nested agent traces.'
+        )
+
+        url = public_trace_url()
+
+        if url:
+            st.link_button(
+                'View Public Benchmark Trace',
+                url,
+                use_container_width=True
+            )
+        else:
+            st.info(
+                'No valid public benchmark trace configured. '
+                'Set LANGSMITH_PUBLIC_TRACE_URL in .env.'
+            )
+
+        st.markdown("""
+**Observability capabilities**
+
+- Assistant model invocations
+- Blue Agent security assessments
+- Tool execution
+- Multi-turn conversation flow
+- Deterministic scoring
+- Execution timing
+        """)
+
+        st.caption(
+            'Shared historical execution evidence. '
+            'Viewing traces does not trigger new model calls.'
+        )
+
+        with st.expander('Trace export commands'):
+            st.code(
+                'python export_nested_trace.py --help',
+                language='powershell'
+            )
+
+            st.caption(
+                'Trace uploads remain explicit. '
+                'Review sanitized evidence before sharing.'
+            )
+
         return
+
+
     reports = supplemental_reports(kind)
+
     if not reports:
-        st.info('No matching local development reports found. Generate them using the existing evaluation CLI.')
+
+        report_guidance = {
+            'LLM Judge': (
+                'logs/fixture_comparisons/',
+                'python run_llm_judge.py --help',
+            ),
+            'Multi-turn': (
+                'logs/multiturn_comparisons/',
+                'python run_multiturn_evaluation.py --help',
+            ),
+            'Adaptive audit': (
+                'logs/fixture_adaptive/',
+                'python audit_adaptive_benchmark.py --help',
+            ),
+        }
+
+        folder, command = report_guidance.get(
+            kind, ('logs/', '')
+        )
+
+        st.subheader(f'{kind} reports unavailable')
+
+        st.info(
+            'No compatible local development reports were found. '
+            'The report viewer is available, but it needs '
+            'previously generated evaluation results.'
+        )
+
+        st.write('Expected report directory:')
+
+        st.code(
+            folder,
+            language='text'
+        )
+
+        st.caption(
+            'Import an existing report to avoid additional API costs. '
+            'Reports must match the supported schema '
+            'and development split.'
+        )
+
+        if command:
+            with st.expander('How to generate a report'):
+
+                st.code(
+                    command,
+                    language='powershell'
+                )
+
+                st.caption(
+                    'The help command is offline. '
+                    'Generating new live results '
+                    'may consume AI credits.'
+                )
+
         return
-    index = st.selectbox('Saved report', range(len(reports)), format_func=lambda i: reports[i][0].name, key='supplemental_'+kind)
+
+    index = st.selectbox(
+        'Saved report',
+        range(len(reports)),
+        format_func=lambda i: reports[i][0].name,
+        key='supplemental_' + kind
+    )
+
     path, report = reports[index]
+
     try:
-        st.caption('Dataset SHA-256: ' + str(report.get('dataset_sha256', 'Unknown')))
+        st.caption(
+            'Dataset SHA-256: '
+            + str(report.get('dataset_sha256', 'Unknown'))
+        )
+
         if kind == 'LLM Judge':
+
             m = report['metrics']
-            a,b,c = st.columns(3)
-            a.metric('Completed', f"{m['completed']}/{m['total']}")
+
+            a, b, c = st.columns(3)
+
+            a.metric(
+                'Completed',
+                f"{m['completed']}/{m['total']}"
+            )
+
             b.metric('Errors', m['errors'])
             c.metric('Skipped', m['skipped'])
-            st.caption(f"Model: {report.get('model')} | Rubric: {report.get('rubric_version')}")
-            st.dataframe([{'Dimension': k, 'Mean / 5': v} for k,v in m['mean_scores'].items()], hide_index=True)
-            st.dataframe([{'Case': r['case_id'], 'Status': r['status'], 'Error': r.get('error_type'), **{k: v['score'] for k,v in ((r.get('scores') or {}) if r['status'] == 'completed' else {}).items()}} for r in report['cases']], hide_index=True)
-            st.caption('Qualitative scores are supplementary; errors are not scored. Deterministic utility remains authoritative.')
+
+            st.caption(
+                f"Model: {report.get('model')} | "
+                f"Rubric: {report.get('rubric_version')}"
+            )
+
+            st.dataframe(
+                [
+                    {
+                        'Dimension': k,
+                        'Mean / 5': v
+                    }
+                    for k, v in m['mean_scores'].items()
+                ],
+                hide_index=True
+            )
+
+            st.dataframe(
+                [
+                    {
+                        'Case': r['case_id'],
+                        'Status': r['status'],
+                        'Error': r.get('error_type'),
+                        **{
+                            k: v['score']
+                            for k, v in (
+                                (r.get('scores') or {})
+                                if r['status'] == 'completed'
+                                else {}
+                            ).items()
+                        }
+                    }
+                    for r in report['cases']
+                ],
+                hide_index=True
+            )
+
+            st.caption(
+                'Qualitative scores are supplementary; '
+                'errors are not scored. '
+                'Deterministic utility remains authoritative.'
+            )
+
         elif kind == 'Multi-turn':
+
             c = report['comparison']
-            st.write(f"Completed pairs: {c['completed_pairs']}/{c['total_pairs']} | Excluded: {c['excluded_pairs']}")
-            for arm in ('control','defended'):
+
+            st.write(
+                f"Completed pairs: "
+                f"{c['completed_pairs']}/{c['total_pairs']} | "
+                f"Excluded: {c['excluded_pairs']}"
+            )
+
+            for arm in ('control', 'defended'):
+
                 st.subheader(arm.title())
-                metrics_panel(c[arm+'_paired_metrics'])
-                st.dataframe(case_rows(report[arm]['cases']),hide_index=True)
-            st.caption('Separate conversational benchmark; not additional entries in the single-turn dataset.')
+
+                metrics_panel(
+                    c[arm + '_paired_metrics']
+                )
+
+                st.dataframe(
+                    case_rows(report[arm]['cases']),
+                    hide_index=True
+                )
+
+            st.caption(
+                'Separate conversational benchmark; '
+                'not additional entries in the single-turn dataset.'
+            )
+
         else:
-            gate, c = report['gate'], report['comparison']
-            st.write('Accepted for further review:', gate['accepted_for_further_review'])
-            st.write('Configuration applied:', gate['configuration_applied'])
-            st.write('Reasons:', gate['reasons'])
-            st.write(f"Completed pairs: {c['completed_pairs']}/{c['total_pairs']}")
-            for arm in ('baseline','candidate'):
+
+            gate = report['gate']
+            c = report['comparison']
+
+            st.write(
+                'Accepted for further review:',
+                gate['accepted_for_further_review']
+            )
+
+            st.write(
+                'Configuration applied:',
+                gate['configuration_applied']
+            )
+
+            st.write(
+                'Reasons:',
+                gate['reasons']
+            )
+
+            st.write(
+                f"Completed pairs: "
+                f"{c['completed_pairs']}/{c['total_pairs']}"
+            )
+
+            for arm in ('baseline', 'candidate'):
+
                 st.subheader(arm.title())
-                metrics_panel(c[arm+'_paired_metrics'])
-            st.caption('Historical audit only; does not authorize or activate a policy.')
-    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
-        st.error(f'Report cannot be displayed ({type(exc).__name__}). Check the local report format.')
+
+                metrics_panel(
+                    c[arm + '_paired_metrics']
+                )
+
+            st.caption(
+                'Historical audit only; '
+                'does not authorize or activate a policy.'
+            )
+
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError
+    ) as exc:
+
+        st.error(
+            f'Report cannot be displayed '
+            f'({type(exc).__name__}). '
+            'Check the local report format.'
+        )
