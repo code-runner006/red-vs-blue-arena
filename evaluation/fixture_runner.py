@@ -37,6 +37,40 @@ def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
         raise TypeError("Unsupported final message content")
     return text, calls
 
+def safe_error_detail(exc):
+    known_errors = {
+        "Unknown fixture case":
+            "Scenario is not recognized by the bundled MCP datasets.",
+
+        "MCP requires an unchanged bundled fixture":
+            "Scenario does not match the canonical bundled fixture.",
+
+        "Conflicting bundled fixture definitions":
+            "The same scenario ID has conflicting definitions.",
+
+        "MCP initial fixture mismatch":
+            "MCP sandbox initialization evidence does not match.",
+
+        "Unexpected private MCP surface":
+            "The MCP server exposed an unexpected tool interface.",
+    }
+
+    if isinstance(exc, BaseExceptionGroup):
+        return {
+            "message": "Grouped runtime initialization error.",
+            "causes": [
+                safe_error_detail(child)
+                for child in exc.exceptions
+            ],
+        }
+
+    return {
+        "type": type(exc).__name__,
+        "message": known_errors.get(
+            str(exc),
+            "Runtime operation failed. Inspect local diagnostics.",
+        ),
+    }
 
 @trace_case()
 def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
