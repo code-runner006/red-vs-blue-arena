@@ -3,7 +3,7 @@ from collections import Counter
 from pathlib import Path
 from importlib.metadata import PackageNotFoundError, version
 import os
-
+from urllib.parse import urlparse
 from evaluation.red_dataset import DATASET_PATH, load_red_dataset
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +30,46 @@ def configuration_status(root=ROOT):
     values = dotenv_values(root / '.env') if (root / '.env').is_file() else {}
     keys = ('OMNIROUTE_BASE_URL', 'OMNIROUTE_API_KEY', 'ASSISTANT_MODEL', 'BLUE_MODEL', 'LANGSMITH_API_KEY')
     return {key: bool(str(os.environ.get(key, values.get(key) or '')).strip()) for key in keys}
+
+
+def public_trace_url(root=ROOT):
+    """Return a configured public LangSmith trace URL."""
+
+    from dotenv import dotenv_values
+
+    values = (
+        dotenv_values(root / ".env")
+        if (root / ".env").is_file()
+        else {}
+    )
+
+    url = str(
+        os.environ.get(
+            "LANGSMITH_PUBLIC_TRACE_URL",
+            values.get("LANGSMITH_PUBLIC_TRACE_URL") or ""
+        )
+    ).strip()
+
+    if not url:
+        return None
+
+    if any(char.isspace() for char in url):
+        return None
+
+    try:
+        parsed = urlparse(url)
+
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc != "smith.langchain.com"
+            or not parsed.path.startswith("/public/")
+        ):
+            return None
+
+    except ValueError:
+        return None
+
+    return url
 
 
 def dependency_status():
