@@ -58,21 +58,137 @@ def overview(dataset_path):
     st.caption("Report counts are not security scores.")
 
 
+
 def settings():
-    heading("Settings & Logs", "Inspect local setup and recorded execution evidence.", "SYSTEM / DIAGNOSTICS")
-    config, packages, reports = st.tabs(["Configuration", "Dependencies", "Report inventory"])
+    heading(
+        "Settings & Logs",
+        "Inspect local setup and recorded execution evidence.",
+        "SYSTEM / DIAGNOSTICS"
+    )
+
+    config, packages, reports = st.tabs([
+        "Configuration",
+        "Dependencies",
+        "Report inventory"
+    ])
+
     with config:
-        st.dataframe([{"Setting":k,"Status":"Configured" if v else "Missing"} for k,v in configuration_status().items()],hide_index=True,use_container_width=True)
         from dotenv import dotenv_values
-        values = dotenv_values(ROOT / '.env') if (ROOT / '.env').is_file() else {}
-        st.dataframe([{'Optional model': key, 'Status': 'Configured' if str(os.getenv(key, values.get(key) or '')).strip() else fallback} for key, fallback in [('CHAT_MODEL','Uses Assistant model'),('NARRATOR_MODEL','Deterministic only')]], hide_index=True)
-        st.caption("Presence only; not a connectivity test. Credentials are never displayed.")
+
+        values = (
+            dotenv_values(ROOT / ".env")
+            if (ROOT / ".env").is_file()
+            else {}
+        )
+
+        def configured_value(key):
+            return str(
+                os.getenv(key, values.get(key) or "")
+            ).strip()
+
+        st.subheader("Connection configuration")
+
+        st.dataframe(
+            [
+                {
+                    "Setting": key,
+                    "Status": "Configured" if value else "Missing",
+                }
+                for key, value in configuration_status().items()
+                if key not in (
+                    "ASSISTANT_MODEL",
+                    "BLUE_MODEL"
+                )
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        st.subheader("Agent model configuration")
+
+        model_fields = [
+            ("ASSISTANT_MODEL", "Required"),
+            ("BLUE_MODEL", "Required"),
+            ("CHAT_MODEL", "Uses Assistant model"),
+            ("JUDGE_MODEL", "Not configured"),
+            ("NARRATOR_MODEL", "Deterministic only"),
+        ]
+
+        rows = []
+
+        for key, fallback in model_fields:
+            value = configured_value(key)
+
+            rows.append({
+                "Model": key,
+                "Configured model / combo": value or fallback,
+                "Status": "Configured" if value else "Not set",
+            })
+
+        st.dataframe(
+            rows,
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Configuration presence only; not a connectivity test. "
+            "API credentials are never displayed. "
+            "Combo names do not identify the actual routed provider."
+        )
+
+        st.subheader("Observability")
+
+        st.dataframe(
+            [
+                {
+                    "Setting": "LANGSMITH_TRACING",
+                    "Value": configured_value(
+                        "LANGSMITH_TRACING"
+                    ) or "Not set",
+                },
+                {
+                    "Setting": "LANGCHAIN_TRACING_V2",
+                    "Value": configured_value(
+                        "LANGCHAIN_TRACING_V2"
+                    ) or "Not set",
+                },
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
+        st.caption(
+            "Sanitized benchmark trace uploads remain "
+            "explicit through the existing CLI."
+        )
+
     with packages:
-        st.dataframe([{"Package":k,"Version":v or "Not installed"} for k,v in dependency_status().items()],hide_index=True,use_container_width=True)
+        st.dataframe(
+            [
+                {
+                    "Package": k,
+                    "Version": v or "Not installed"
+                }
+                for k, v in dependency_status().items()
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
     with reports:
-        st.dataframe([{"Category":k,"Files":v} for k,v in report_inventory().items()],hide_index=True,use_container_width=True)
+        st.dataframe(
+            [
+                {"Category": k, "Files": v}
+                for k, v in report_inventory().items()
+            ],
+            hide_index=True,
+            use_container_width=True,
+        )
+
     from ui.logs_view import logs_page
     logs_page()
+
 
 with st.sidebar:
     st.markdown("### :red[RED] vs :blue[BLUE]")
