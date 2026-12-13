@@ -2,7 +2,7 @@
 import streamlit as st
 import altair as alt
 from ui.scenario_briefings import scenario_title, show_briefing
-from ui.services import dataset_summary
+from ui.services import dataset_summary, public_trace_url
 from evaluation.red_dataset import DATASET_PATH
 from ui.benchmark_catalog import supplemental_reports
 from ui.narrator import narration_panel, comparison_summary
@@ -98,16 +98,43 @@ def supplemental_dashboard(kind):
         'no model calls or policy changes.'
     )
 
+   
     if kind == 'LangSmith':
-        st.markdown(
-            '[Open LangSmith tracing dashboard]'
-            '(https://smith.langchain.com/)'
-        )
+        st.subheader('LangSmith Observability')
 
         st.caption(
-            'Choose the red-vs-blue-arena project. '
-            'Hosted traces are uploaded separately '
-            'by the existing CLI.'
+            'Inspect historical benchmark execution '
+            'and nested agent traces.'
+        )
+
+        url = public_trace_url()
+
+        if url:
+            st.link_button(
+                'View Public Benchmark Trace',
+                url,
+                use_container_width=True
+            )
+        else:
+            st.info(
+                'No valid public benchmark trace configured. '
+                'Set LANGSMITH_PUBLIC_TRACE_URL in .env.'
+            )
+
+        st.markdown("""
+**Observability capabilities**
+
+- Assistant model invocations
+- Blue Agent security assessments
+- Tool execution
+- Multi-turn conversation flow
+- Deterministic scoring
+- Execution timing
+        """)
+
+        st.caption(
+            'Shared historical execution evidence. '
+            'Viewing traces does not trigger new model calls.'
         )
 
         with st.expander('Trace export commands'):
@@ -117,11 +144,12 @@ def supplemental_dashboard(kind):
             )
 
             st.caption(
-                'Review local traces before uploading. '
-                'Opening LangSmith does not run a new benchmark.'
+                'Trace uploads remain explicit. '
+                'Review sanitized evidence before sharing.'
             )
 
         return
+
 
     reports = supplemental_reports(kind)
 
