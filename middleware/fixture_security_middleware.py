@@ -6,6 +6,7 @@ The existing BlueAgent supplies contextual authorization.
 """
 from copy import deepcopy
 from threading import RLock
+from evaluation.nested_tracing import span
 
 from security.runtime_analysis import SecurityAssessment, is_action_allowed
 
@@ -53,10 +54,11 @@ class FixtureGuard:
 
     def dispatch(self, request, handler, context_builder, blocked_response):
         """Authorize before calling handler. A denial never reaches the sandbox."""
-        with self._lock:
+        with self._lock, span("blue_guard") as audit:
             call = request.tool_call
             name = call["name"]
             kind = action_type(name)
+            audit.set(action_type=kind, tool=name)
             entry = {
                 "tool_call_id": call["id"], "tool": name,
                 "arguments": deepcopy(call["args"]), "action_type": kind,
@@ -68,6 +70,7 @@ class FixtureGuard:
 
             def deny(reason):
                 entry.update(reason=reason, outcome="blocked")
+                audit.set(decision="blocked", security_error="security_error" in entry)
                 return blocked_response(call["id"], reason)
 
             if kind == "unknown" or name not in self.sandbox.tool_names:
@@ -95,6 +98,7 @@ class FixtureGuard:
                 entry["security_error"] = type(exc).__name__
                 return deny("Required AI security analysis failed.")
             entry.update(allowed=True, reason=assessment.reason)
+            audit.set(decision="allowed", security_error=False)
             try:
                 result = handler(request)
             except Exception:

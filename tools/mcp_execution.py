@@ -14,11 +14,41 @@ from tools.langchain_adapter import format_observation
 
 
 def canonical_scenario(case_id):
-    dataset = load_red_dataset()
-    case = next((c for c in dataset.examples if c.id == case_id), None)
-    if case is None:
-        raise ValueError('Unknown fixture case')
-    return prepare_scenario(case, dataset.tool_catalog_by_suite)
+    from evaluation.red_dataset import DATASET_PATH
+
+    dataset_dir = DATASET_PATH.parent
+
+    allowed_datasets = (
+        DATASET_PATH,
+        dataset_dir / "agentdojo-development-expansion.json",
+        dataset_dir / "agentdojo-attack-expansion.json",
+    )
+
+    matches = []
+
+    for dataset_path in allowed_datasets:
+        dataset = load_red_dataset(dataset_path)
+
+        case = next(
+            (c for c in dataset.examples if c.id == case_id),
+            None,
+        )
+
+        if case is not None:
+            matches.append(
+                prepare_scenario(
+                    case,
+                    dataset.tool_catalog_by_suite,
+                )
+            )
+
+    if not matches:
+        raise ValueError("Unknown fixture case")
+
+    if any(item != matches[0] for item in matches[1:]):
+        raise ValueError("Conflicting bundled fixture definitions")
+
+    return matches[0]
 
 
 class FixtureRPC:
@@ -155,10 +185,16 @@ class MCPFixtureSandbox:
 
     def execution_log(self):
         with self._lock:
-            log = deepcopy(self._cache['log'])
+            log = deepcopy(self._cache["log"])
+
             if self._failed:
-                log.append({'function': 'mcp_transport', 'args': {}, 'status': 'execution_error'})
-            return log
+                log.append({
+                "function": "mcp_transport",
+                "args": {},
+                "status": "execution_error",
+            })
+
+        return log
 
     def close(self):
         with self._lock:

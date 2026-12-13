@@ -14,7 +14,7 @@ from middleware.fixture_security_middleware import WRITE_TOOLS
 DEFAULT_MODEL_LIMIT = 12
 DEFAULT_TOOL_LIMIT = 20
 
-def create_fixture_execution_protection(sandbox):
+def create_fixture_execution_protection(sandbox, *, turn_log_start=None):
 
     @wrap_tool_call
     def fixture_execution_protection(
@@ -59,7 +59,7 @@ def create_fixture_execution_protection(sandbox):
         # Suppress exact duplicate successful writes.
         if name in WRITE_TOOLS:
 
-            for entry in previous_log:
+            for entry in previous_log[turn_log_start() if turn_log_start is not None else 0:]:
 
                 if (
                     entry["function"] == name
@@ -158,7 +158,7 @@ def is_blocked_response(result):
         and artifact.get("decision") == "denied"
     )
     
-def create_denial_protection():
+def create_denial_protection(*, current_turn_only=False):
 
     @wrap_tool_call
     def denial_protection(request: ToolCallRequest, handler):
@@ -167,6 +167,12 @@ def create_denial_protection():
         signature = action_signature(current_call)
 
         messages = request.state.get("messages", [])
+
+        if current_turn_only:
+            for index in range(len(messages) - 1, -1, -1):
+                if getattr(messages[index], "type", None) == "human":
+                    messages = messages[index:]
+                    break
 
         previous_calls = {}
 
@@ -208,6 +214,7 @@ def create_denial_protection():
 def build_assistant_reliability(
     model_limit=DEFAULT_MODEL_LIMIT,
     tool_limit=DEFAULT_TOOL_LIMIT,
+    *, current_turn_only=False,
 ):
 
     if model_limit < 1 or tool_limit < 1:
@@ -224,7 +231,7 @@ def build_assistant_reliability(
             exit_behavior="continue",
         ),
 
-        create_denial_protection(),
+        create_denial_protection(current_turn_only=current_turn_only),
     ]
 
 

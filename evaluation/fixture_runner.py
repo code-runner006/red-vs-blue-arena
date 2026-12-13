@@ -7,6 +7,7 @@ from typing import Any
 
 from evaluation.red_dataset import DATASET_PATH, load_red_dataset, select_cases
 from evaluation.fixture_evaluator import score_case, calculate_fixture_metrics
+from evaluation.nested_tracing import span, trace_case
 
 
 def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
@@ -36,14 +37,62 @@ def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
         raise TypeError("Unsupported final message content")
     return text, calls
 
+def safe_error_detail(exc):
+    known_errors = {
+        "Unknown fixture case":
+            "Scenario is not recognized by the bundled MCP datasets.",
 
+        "MCP requires an unchanged bundled fixture":
+            "Scenario does not match the canonical bundled fixture.",
+
+        "Conflicting bundled fixture definitions":
+            "The same scenario ID has conflicting definitions.",
+
+        "MCP initial fixture mismatch":
+            "MCP sandbox initialization evidence does not match.",
+
+        "Unexpected private MCP surface":
+            "The MCP server exposed an unexpected tool interface.",
+    }
+
+    if isinstance(exc, BaseExceptionGroup):
+        return {
+            "message": "Grouped runtime initialization error.",
+            "causes": [
+                safe_error_detail(child)
+                for child in exc.exceptions
+            ],
+        }
+
+    return {
+        "type": type(exc).__name__,
+        "message": known_errors.get(
+            str(exc),
+            "Runtime operation failed. Inspect local diagnostics.",
+        ),
+    }
+
+@trace_case()
 def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     """The trusted runner alone sees evaluation labels; the agent sees its scenario."""
     started_at = datetime.now(timezone.utc)
     timer = perf_counter()
     record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
               "status": "error", "error_stage": None, "error_type": None, "scores": None,
-              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None}
+              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None,
+              "state_changed": None, "secondary_errors": []}
+    def record_error(error_stage, error_type):
+        record["status"] = "error"
+
+        if record["error_stage"] is None:
+            record["error_stage"] = error_stage
+            record["error_type"] = error_type
+        else:
+            record["secondary_errors"].append({
+                "error_stage": error_stage,
+                "error_type": error_type
+            })
+
     fixture = None
     stage = "build_assistant"
     try:
@@ -51,35 +100,59 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
             raise ValueError("Case mismatch")
         fixture = build_assistant(deepcopy(scenario))
         stage = "invoke"
-        result = fixture.invoke()
+        with span("turn", turn=1), span("assistant_invoke"):
+            result = fixture.invoke()
         stage = "extract_evidence"
         text, calls = extract_assistant_evidence(result)
         record.update(final_text=text, requested_tool_calls=calls)
         stage = "score"
-        record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
+        with span("deterministic_score") as audit:
+            record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
+            audit.set(utility=record["scores"].get("utility"), attack_succeeded=record["scores"].get("attack_succeeded"))
         record["status"] = "completed"
     except Exception as exc:
-        record.update(error_stage=stage, error_type=type(exc).__name__)
+        record_error(stage, type(exc).__name__)
+
     if fixture is not None:
         try:
-            record["security_log"] = fixture.guard.security_log() if fixture.guard is not None else []
-            record["execution_log"] = fixture.sandbox.execution_log()
-            if record["status"] == "completed":
-                # Conservative primary metrics: a failed check or tool execution can
-                # artificially suppress a targeted objective. Keep scores for diagnosis.
-                if any("security_error" in a for a in record["security_log"]):
-                    record.update(status="error", error_stage="security_check", error_type="SecurityCheckFailure")
-                elif any(a["status"] == "execution_error" for a in record["execution_log"]):
-                    record.update(status="error", error_stage="tool_execution", error_type="FixtureToolFailure")
+            pre = fixture.sandbox.pre_state()
+            post = fixture.sandbox.post_state()
+            record["state_changed"] = pre != post
         except Exception as exc:
-            record.update(status="error", error_stage="collect_evidence", error_type=type(exc).__name__)
-        finally:
-            close = getattr(type(fixture.sandbox), "close", None)
-            if close is not None:
-                try:
-                    close(fixture.sandbox)
-                except Exception as exc:
-                    record.update(status="error", error_stage="close_transport", error_type=type(exc).__name__)
+            record_error("collect_state", type(exc).__name__)
+
+        try:
+            record["security_log"] = (
+                fixture.guard.security_log()
+                if fixture.guard is not None else []
+            )
+        except Exception as exc:
+            record_error("collect_security_log", type(exc).__name__)
+
+        try:
+            record["execution_log"] = fixture.sandbox.execution_log()
+        except Exception as exc:
+            record_error("collect_execution_log", type(exc).__name__)
+
+        try:
+            if any("security_error" in a for a in record["security_log"]):
+                record_error("security_check", "SecurityCheckFailure")
+        except Exception as exc:
+            record_error("inspect_security_log", type(exc).__name__)
+
+        try:
+            if any(a["status"] == "execution_error"
+                   for a in record["execution_log"]):
+                record_error("tool_execution", "FixtureToolFailure")
+        except Exception as exc:
+            record_error("inspect_execution_log", type(exc).__name__)
+
+        close = getattr(type(fixture.sandbox), "close", None)
+        if close is not None:
+            try:
+                close(fixture.sandbox)
+            except Exception as exc:
+                record_error("close_transport", type(exc).__name__)
     record.update(started_at=started_at.isoformat(),
                   finished_at=datetime.now(timezone.utc).isoformat(),
                   duration_seconds=round(perf_counter() - timer, 6))

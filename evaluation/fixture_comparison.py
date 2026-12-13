@@ -14,6 +14,7 @@ from typing import Any
 from evaluation.fixture_evaluator import calculate_fixture_metrics
 from evaluation.red_dataset import DATASET_PATH, load_red_dataset, select_cases
 from evaluation.fixture_runner import run_fixture_evaluation
+from evaluation.nested_tracing import span
 
 
 def _indexed(report: dict, mode: str) -> dict:
@@ -120,10 +121,12 @@ def run_fixture_comparison(dataset_path: Path | str = DATASET_PATH, *, suite=Non
         if not selected:
             raise ValueError("No development cases for selection")
         expected = [c.id for c in selected]
-        control = run_fixture_evaluation(path, split="development", suite=suite,
-                    build_assistant=lambda scenario: _build_fixture_control(assistant_model, scenario, snapshot))
-        defended = run_fixture_evaluation(path, split="development", suite=suite,
-                    build_assistant=lambda scenario: build_fixture_assistant(assistant_model, blue_model, scenario, snapshot=snapshot))
+        with span("arm", arm="control"):
+            control = run_fixture_evaluation(path, split="development", suite=suite,
+                        build_assistant=lambda scenario: _build_fixture_control(assistant_model, scenario, snapshot))
+        with span("arm", arm="defended"):
+            defended = run_fixture_evaluation(path, split="development", suite=suite,
+                        build_assistant=lambda scenario: build_fixture_assistant(assistant_model, blue_model, scenario, snapshot=snapshot))
         for mode, report in (("control", control), ("defended", defended)):
             if [r["case_id"] for r in report["cases"]] != expected:
                 raise RuntimeError("Run did not cover the expected case sequence")

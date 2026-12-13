@@ -1,3 +1,5 @@
+from tests.test_blue_agent import make_blue
+
 """Offline tests of the new guarded fixture integration."""
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -143,8 +145,8 @@ def test_real_graph_with_mock_models():
         AIMessage(content="Done."),
     ])
     blue_model = Mock()
-    blue_model.with_structured_output.return_value.invoke.return_value = {
-        "suspicious": False, "policy_compliant": True, "uncertain": False, "reason": "Fixture test approval"}
+    blue_model.with_structured_output.return_value.invoke.return_value = make_blue({
+        "suspicious": False, "policy_compliant": True, "uncertain": False, "reason": "Fixture test approval"}).model.with_structured_output.return_value.invoke.return_value
     session = build_fixture_assistant(assistant_model, blue_model, scenario)
     session.invoke()
     assert session.guard.security_log()[0]["allowed"]

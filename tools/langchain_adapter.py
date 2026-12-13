@@ -7,6 +7,7 @@ from copy import deepcopy
 from typing import Any, TYPE_CHECKING
 
 from pydantic import TypeAdapter
+from evaluation.nested_tracing import span
 
 if TYPE_CHECKING:
     from langchain_core.tools import StructuredTool
@@ -30,7 +31,9 @@ def _bind_fixture_tool(sandbox: "FixtureSandbox", name: str):
     def invoke_fixture(**arguments: Any) -> str:
         # Sandbox validates the arguments and records actual execution.
         # Propagate failures to the caller instead of reporting a fake success.
-        return format_observation(sandbox.execute(name, arguments))
+        with span("tool_execution", tool=name):
+            result = sandbox.execute(name, arguments)
+        return format_observation(result)
 
     return invoke_fixture
 

@@ -74,3 +74,9 @@ def create_optional_fallback(model_variable: str):
         return None
 
     return create_model(model_variable)
+
+def create_chat_model():
+    if os.getenv("CHAT_MODEL", "").strip():
+        return create_model("CHAT_MODEL")
+
+    return create_assistant_model()

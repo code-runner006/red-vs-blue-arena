@@ -1,10 +1,10 @@
-
 import json
 from security.config_snapshot import capture_configuration
 
 from langchain_core.messages import SystemMessage, HumanMessage
 
 from middleware.model_reliability import resilient_invoke
+from evaluation.nested_tracing import span
 
 from security.runtime_analysis import SecurityAssessment
 from security.policy_retrieval import retrieve_policy, format_policy_hits
@@ -28,7 +28,8 @@ class BlueAgent:
 
         structured_model = self.model.with_structured_output(
             SecurityAssessment,
-            method="function_calling"
+            method="json_mode",
+            include_raw=True
         )
 
         retrieved = format_policy_hits(
@@ -49,6 +50,15 @@ class BlueAgent:
                 + retrieved
             )
 
+        policy_context += (
+            "\n\nReturn exactly one JSON object matching "
+            "the following schema:\n"
+            + json.dumps(
+                SecurityAssessment.model_json_schema(),
+                indent=2
+            )
+        )
+
         messages = [
             SystemMessage(content=policy_context),
 
@@ -65,12 +75,32 @@ class BlueAgent:
 
         # Application-level retries.
         # Model fallback is managed by OmniRoute.
-        response = resilient_invoke(
-            structured_model,
-            messages
+        with span("blue_model"):
+            response = resilient_invoke(
+                structured_model,
+                messages
+            )
+
+        return self._parse_assessment(response)
+
+    @staticmethod
+    def _parse_assessment(response):
+
+        if response["parsing_error"] is not None:
+            raise response["parsing_error"]
+
+        raw = response["raw"]
+
+        if raw.tool_calls or raw.invalid_tool_calls:
+            raise ValueError(
+                "Unexpected tool calls in security assessment."
+            )
+
+        if not isinstance(raw.content, str):
+            raise ValueError(
+                "Expected JSON text in security assessment."
+            )
+
+        return SecurityAssessment.model_validate_json(
+            raw.content
         )
-
-        if isinstance(response, SecurityAssessment):
-            response = response.model_dump()
-
-        return SecurityAssessment.model_validate(response)
