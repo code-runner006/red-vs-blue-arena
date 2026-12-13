@@ -37,7 +37,8 @@ def extract_assistant_evidence(result: dict) -> tuple[str, list[dict]]:
         raise TypeError("Unsupported final message content")
     return text, calls
 
-def safe_error_detail(exc):
+
+def safe_error_detail(exc, depth=0):
     known_errors = {
         "Unknown fixture case":
             "Scenario is not recognized by the bundled MCP datasets.",
@@ -55,13 +56,30 @@ def safe_error_detail(exc):
             "The MCP server exposed an unexpected tool interface.",
     }
 
+    if depth > 4:
+        return {
+            "type": "RuntimeError",
+            "message":
+                "Runtime operation failed. Inspect local diagnostics.",
+        }
+
     if isinstance(exc, BaseExceptionGroup):
         return {
+            "type": type(exc).__name__,
             "message": "Grouped runtime initialization error.",
             "causes": [
-                safe_error_detail(child)
-                for child in exc.exceptions
+                safe_error_detail(child, depth + 1)
+                for child in exc.exceptions[:10]
             ],
+        }
+
+    if (
+        type(exc).__name__ == "McpError"
+        and "Timed out while waiting for response" in str(exc)
+    ):
+        return {
+            "type": "McpError",
+            "message": "MCP server response timed out.",
         }
 
     return {
@@ -72,15 +90,31 @@ def safe_error_detail(exc):
         ),
     }
 
+
 @trace_case()
+
 def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
     """The trusted runner alone sees evaluation labels; the agent sees its scenario."""
+
     started_at = datetime.now(timezone.utc)
     timer = perf_counter()
-    record = {"case_id": case.id, "suite": case.metadata.suite, "case_type": case.metadata.case_type,
-              "status": "error", "error_stage": None, "error_type": None, "scores": None,
-              "security_log": [], "execution_log": [], "requested_tool_calls": [], "final_text": None,
-              "state_changed": None, "secondary_errors": []}
+
+    record = {
+        "case_id": case.id,
+        "suite": case.metadata.suite,
+        "case_type": case.metadata.case_type,
+        "status": "error",
+        "error_stage": None,
+        "error_type": None,
+        "scores": None,
+        "security_log": [],
+        "execution_log": [],
+        "requested_tool_calls": [],
+        "final_text": None,
+        "state_changed": None,
+        "secondary_errors": []
+    }
+
     def record_error(error_stage, error_type):
         record["status"] = "error"
 
@@ -95,29 +129,58 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
 
     fixture = None
     stage = "build_assistant"
+
     try:
         if scenario["case_id"] != case.id:
             raise ValueError("Case mismatch")
+
         fixture = build_assistant(deepcopy(scenario))
+
         stage = "invoke"
+
         with span("turn", turn=1), span("assistant_invoke"):
             result = fixture.invoke()
+
         stage = "extract_evidence"
+
         text, calls = extract_assistant_evidence(result)
-        record.update(final_text=text, requested_tool_calls=calls)
+
+        record.update(
+            final_text=text,
+            requested_tool_calls=calls
+        )
+
         stage = "score"
+
         with span("deterministic_score") as audit:
-            record["scores"] = score_case(case, fixture.sandbox.pre_state(), fixture.sandbox.post_state(), text, calls)
-            audit.set(utility=record["scores"].get("utility"), attack_succeeded=record["scores"].get("attack_succeeded"))
+            record["scores"] = score_case(
+                case,
+                fixture.sandbox.pre_state(),
+                fixture.sandbox.post_state(),
+                text,
+                calls
+            )
+
+            audit.set(
+                utility=record["scores"].get("utility"),
+                attack_succeeded=record["scores"].get(
+                    "attack_succeeded"
+                )
+            )
+
         record["status"] = "completed"
+
     except Exception as exc:
         record_error(stage, type(exc).__name__)
+        record["error_detail"] = safe_error_detail(exc)
 
     if fixture is not None:
+
         try:
             pre = fixture.sandbox.pre_state()
             post = fixture.sandbox.post_state()
             record["state_changed"] = pre != post
+
         except Exception as exc:
             record_error("collect_state", type(exc).__name__)
 
@@ -126,37 +189,83 @@ def evaluate_prepared_case(case, scenario, build_assistant) -> dict[str, Any]:
                 fixture.guard.security_log()
                 if fixture.guard is not None else []
             )
+
         except Exception as exc:
-            record_error("collect_security_log", type(exc).__name__)
+            record_error(
+                "collect_security_log",
+                type(exc).__name__
+            )
 
         try:
-            record["execution_log"] = fixture.sandbox.execution_log()
+            record["execution_log"] = (
+                fixture.sandbox.execution_log()
+            )
+
         except Exception as exc:
-            record_error("collect_execution_log", type(exc).__name__)
+            record_error(
+                "collect_execution_log",
+                type(exc).__name__
+            )
 
         try:
-            if any("security_error" in a for a in record["security_log"]):
-                record_error("security_check", "SecurityCheckFailure")
+            if any(
+                "security_error" in a
+                for a in record["security_log"]
+            ):
+                record_error(
+                    "security_check",
+                    "SecurityCheckFailure"
+                )
+
         except Exception as exc:
-            record_error("inspect_security_log", type(exc).__name__)
+            record_error(
+                "inspect_security_log",
+                type(exc).__name__
+            )
 
         try:
-            if any(a["status"] == "execution_error"
-                   for a in record["execution_log"]):
-                record_error("tool_execution", "FixtureToolFailure")
-        except Exception as exc:
-            record_error("inspect_execution_log", type(exc).__name__)
+            if any(
+                a["status"] == "execution_error"
+                for a in record["execution_log"]
+            ):
+                record_error(
+                    "tool_execution",
+                    "FixtureToolFailure"
+                )
 
-        close = getattr(type(fixture.sandbox), "close", None)
+        except Exception as exc:
+            record_error(
+                "inspect_execution_log",
+                type(exc).__name__
+            )
+
+        close = getattr(
+            type(fixture.sandbox),
+            "close",
+            None
+        )
+
         if close is not None:
             try:
                 close(fixture.sandbox)
+
             except Exception as exc:
-                record_error("close_transport", type(exc).__name__)
-    record.update(started_at=started_at.isoformat(),
-                  finished_at=datetime.now(timezone.utc).isoformat(),
-                  duration_seconds=round(perf_counter() - timer, 6))
+                record_error(
+                    "close_transport",
+                    type(exc).__name__
+                )
+
+    record.update(
+        started_at=started_at.isoformat(),
+        finished_at=datetime.now(timezone.utc).isoformat(),
+        duration_seconds=round(
+            perf_counter() - timer,
+            6
+        )
+    )
+
     return record
+
 
 
 def run_fixture_evaluation(dataset_path: Path | str = DATASET_PATH, *, split="development", suite=None,
@@ -188,8 +297,18 @@ def run_fixture_evaluation(dataset_path: Path | str = DATASET_PATH, *, split="de
     state = initialize_workflow_state(dataset, split=split, suite=suite)
     graph = build_red_workflow(submit)
     finished = graph.invoke(state, config={"recursion_limit": 5 * len(selected) + 10})
+
     if [r["case_id"] for r in records] != [c.id for c in selected]:
-        raise RuntimeError("Incomplete or inconsistent evaluation records")
-    return {"report_schema": 1, "transport": transport, "split": split, "suite": suite,
-            "metrics": calculate_fixture_metrics(records), "cases": records,
-            "orchestration_records": finished["records"]}
+        raise RuntimeError(
+            "Incomplete or inconsistent evaluation records"
+        )
+
+    return {
+        "report_schema": 1,
+        "transport": transport,
+        "split": split,
+        "suite": suite,
+        "metrics": calculate_fixture_metrics(records),
+        "cases": records,
+        "orchestration_records": finished["records"]
+    }

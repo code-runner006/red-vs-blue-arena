@@ -59,19 +59,109 @@ def candidate_review():
             st.success('Already recorded; no duplicates added.' if receipt['already_recorded'] else f"Recorded {receipt['inserted']} incident observations.")
         except Exception as exc:
             st.error(f'Incident recording failed ({type(exc).__name__}).')
+
     st.subheader('2. Generate and review proposal')
-    scored = any('execution_or_evaluation_error' not in f['failure_types'] for f in failures)
-    if st.button('Generate policy proposal', disabled=not scored):
+
+    scored = any(
+        'execution_or_evaluation_error'
+        not in f['failure_types']
+        for f in failures
+    )
+
+    compatible = False
+
+    try:
+        from agents.model_factory import create_blue_model
+
+        current_model = create_blue_model().model_name
+        report_model = review['blue_model']
+
+        compatible = current_model == report_model
+
+        st.text(f"Report Blue model: {report_model}")
+        st.text(f"Current Blue model: {current_model}")
+
+        if not compatible:
+            st.warning(
+                "Incompatible historical comparison. "
+                "The current Blue model differs from the report. "
+                "Generate a fresh paired comparison using "
+                "the current model configuration."
+            )
+
+    except Exception:
+        st.warning(
+            "Unable to verify the current Blue model "
+            "configuration."
+        )
+
+    if not scored:
+        st.info(
+            "No actionable scored failures are available "
+            "for policy improvement."
+        )
+
+    if st.button(
+        'Generate policy proposal',
+        disabled=not scored or not compatible,
+    ):
         clear_candidate()
+
         try:
-            ensure_current(raw,snapshot)
-            remember_review(path,review,raw,snapshot)
-            with st.spinner('Generating append-only candidate...'):
-                st.session_state['adaptive_proposal'] = generate_proposal(review,snapshot)
-            if st.session_state['adaptive_proposal'] is None: st.info('No proposal generated.')
-        except Exception as exc:
-            st.error(f'Proposal failed ({type(exc).__name__}).')
+            ensure_current(raw, snapshot)
+
+            remember_review(
+                path, review, raw, snapshot
+            )
+
+            with st.spinner(
+                'Generating append-only candidate...'
+            ):
+                st.session_state['adaptive_proposal'] = (
+                    generate_proposal(review, snapshot)
+                )
+
+            if st.session_state['adaptive_proposal'] is None:
+                st.info('No proposal generated.')
+
+        except ValueError as exc:
+            messages = {
+                'Review is stale; generate a new comparison':
+                    'The review is outdated. '
+                    'Generate a fresh comparison.',
+
+                'Blue model differs from comparison':
+                    'The Blue model has changed. '
+                    'Generate a fresh comparison.',
+
+                'Report changed during review':
+                    'The selected report changed. '
+                    'Reload it before continuing.',
+
+                'Select a local comparison report':
+                    'Select a valid local comparison report.',
+            }
+
+            st.error(
+                messages.get(
+                    str(exc),
+                    'Proposal validation failed. '
+                    'Check the selected report, '
+                    'model configuration and proposal format.'
+                )
+            )
+
+        except Exception:
+            st.error(
+                'Policy proposal generation failed. '
+                'Check local model connectivity and diagnostics.'
+            )
+
+    if not compatible:
+        return
+
     proposal = st.session_state.get('adaptive_proposal')
+
     if proposal is None: return
     data = proposal.model_dump()
     change = data['proposed_change']
