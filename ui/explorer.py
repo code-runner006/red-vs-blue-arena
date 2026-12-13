@@ -12,15 +12,56 @@ def development_cases(suite=None, case_type=None, path=DATASET_PATH):
 
 
 def report_paths(kind, root=ROOT):
-    folder, pattern = {'Evaluation': ('fixture_evaluations', 'fixture_*.json'),
-                       'Comparison': ('fixture_comparisons', 'comparison_*.json')}[kind]
-    return sorted((p for p in (root / 'logs' / folder).glob(pattern) if p.is_file()), reverse=True)
+    folder, pattern, split = {
+        'Evaluation': (
+            'fixture_evaluations',
+            'fixture_*.json',
+            'development'
+        ),
+        'Comparison': (
+            'fixture_comparisons',
+            'comparison_*.json',
+            'development'
+        ),
+        'Held-out Evaluation': (
+            'fixture_evaluations',
+            'fixture_*.json',
+            'held_out'
+        ),
+    }[kind]
+
+    paths = []
+
+    for path in (root / 'logs' / folder).glob(pattern):
+        if not path.is_file():
+            continue
+
+        try:
+            read_report(path, expected_split=split)
+            paths.append(path)
+
+        except (OSError, ValueError, TypeError):
+            continue
+
+    return sorted(paths, reverse=True)
 
 
-def read_report(path):
-    report = json.loads(Path(path).read_text(encoding='utf-8-sig'))
-    if report.get('split') != 'development':
-        raise ValueError('Only development reports are displayed before final evaluation.')
+def read_report(path, expected_split='development'):
+    if expected_split not in ('development', 'held_out'):
+        raise ValueError('Unsupported report split.')
+
+    report = json.loads(
+        Path(path).read_text(encoding='utf-8-sig')
+    )
+
+    if not isinstance(report, dict):
+        raise ValueError('Invalid report format.')
+
+    if report.get('split') != expected_split:
+        raise ValueError(
+            f'Expected a {expected_split} report.'
+        )
+
     return report
 
 
