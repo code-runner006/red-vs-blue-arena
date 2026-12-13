@@ -5,7 +5,12 @@ from ui.narrator import narration_panel, record_summary
 from ui.execution_graph import record_graph
 from ui.explorer import development_cases
 from evaluation.red_dataset import DATASET_PATH
-from ui.arena_actions import run_case, run_benchmark
+from ui.arena_actions import (
+    run_case,
+    run_benchmark,
+    run_heldout_benchmark
+)
+from ui.services import dataset_summary
 from ui.evidence import evidence_rows, evidence_status
 
 
@@ -167,3 +172,75 @@ def benchmark_controls(dataset_path=DATASET_PATH):
             st.success(f'Report saved: {path.name}. Select it below to inspect scores and errors.')
         except Exception as exc:
             st.error(f'Benchmark failed: {type(exc).__name__}. Check local backend configuration.')
+
+
+def heldout_controls(dataset_path=DATASET_PATH):
+    st.subheader('Run final held-out evaluation')
+
+    count = dataset_summary(dataset_path)['splits'].get(
+        'held_out', 0
+    )
+
+    st.caption(
+        f'Dataset: {dataset_path.name} | '
+        f'{count} reserved scenarios | '
+        f'{count} agent executions.'
+    )
+
+    st.warning(
+        'Held-out evaluation is reserved for final testing. '
+        'Freeze the code, model configuration and active '
+        'defence policy before execution.'
+    )
+
+    if count == 0:
+        st.info('No held-out scenarios are available.')
+        return
+
+    st.write('Evaluation mode: Defended evaluation')
+    st.write('Environment: All')
+
+    transport = st.radio(
+        'Execution transport',
+        ['direct', 'mcp'],
+        key='heldout_transport'
+    )
+
+    confirmed = st.checkbox(
+        'I confirm that the system configuration is frozen.',
+        key='heldout_freeze_confirmed'
+    )
+
+    st.caption(
+        'This evaluation uses configured models and may '
+        'consume API credits. Results must not be used '
+        'for adaptive policy tuning.'
+    )
+
+    if st.button(
+        'Run Held-out Evaluation',
+        type='primary',
+        disabled=not confirmed,
+        key='run_heldout_evaluation'
+    ):
+        try:
+            with st.spinner(
+                'Running final held-out evaluation...'
+            ):
+                path = run_heldout_benchmark(
+                    transport,
+                    dataset_path=dataset_path,
+                    freeze_confirmed=confirmed
+                )
+
+            st.success(
+                f'Report saved: {path.name}. '
+                'Inspect the saved results below.'
+            )
+
+        except Exception as exc:
+            st.error(
+                f'Held-out evaluation failed: '
+                f'{type(exc).__name__}. '
+                'Check local backend configuration.'
+            )

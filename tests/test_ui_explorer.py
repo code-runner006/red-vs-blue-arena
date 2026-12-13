@@ -17,8 +17,8 @@ def test_filters():
 
 def test_report_paths(tmp_path):
     folder=tmp_path/'logs'/'fixture_evaluations'; folder.mkdir(parents=True)
-    (folder/'fixture_a.json').write_text('{}')
-    (folder/'other.json').write_text('{}')
+    (folder/'fixture_a.json').write_text('{"split":"development"}')
+    (folder/'other.json').write_text('{"split":"development"}')
     assert len(report_paths('Evaluation',tmp_path))==1
 
 

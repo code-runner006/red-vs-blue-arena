@@ -1,4 +1,4 @@
-"""Local development-only execution; no automatic trace uploads."""
+"""Local benchmark execution; no automatic trace uploads."""
 import json
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -56,3 +56,31 @@ def run_benchmark(suite=None, transport='direct', comparison=False, *, dataset_p
             from evaluation.fixture_runner import run_fixture_evaluation
             report = run_fixture_evaluation(dataset_path, split='development', suite=suite, transport=transport)
     return save_report(report, 'comparison' if comparison else 'evaluation')
+
+
+def run_heldout_benchmark(
+    transport='direct',
+    *,
+    dataset_path=DATASET_PATH,
+    freeze_confirmed=False
+):
+    if not freeze_confirmed:
+        raise ValueError(
+            'System freeze must be confirmed before held-out evaluation.'
+        )
+
+    if transport not in ('direct', 'mcp'):
+        raise ValueError('Unsupported transport')
+
+    from langsmith import tracing_context
+    from evaluation.fixture_runner import run_fixture_evaluation
+
+    with tracing_context(enabled=False):
+        report = run_fixture_evaluation(
+            dataset_path,
+            split='held_out',
+            suite=None,
+            transport=transport
+        )
+
+    return save_report(report, 'evaluation')
